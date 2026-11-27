@@ -24,7 +24,10 @@ object ListenerHealth {
     private const val K_SHOW_AFTER_UPDATE = "show_nls_after_update"
     private const val K_EVER_ENABLED = "nls_ever_enabled"
     private const val K_LAST_FORCE = "nls_last_force_reconnect"
-    private const val K_LAST_ALIVE = "nls_last_alive_at"
+    private const val K_LEGACY_LAST_ALIVE = "nls_last_alive_at"
+    private const val K_REPLAY_SINCE = "nls_replay_since_at"
+    private const val K_REPLAY_PARSE_FORMAT = "nls_replay_parse_format"
+    private const val REPLAY_PARSE_FORMAT = 1
 
     private val binderConnected = AtomicBoolean(false)
     private var lastRebindRequest = -1L
@@ -50,11 +53,29 @@ object ListenerHealth {
         binderConnected.set(connected)
     }
 
-    fun markAlive(context: Context) {
-        prefs(context).edit().putLong(K_LAST_ALIVE, System.currentTimeMillis()).apply()
+    // Keep the start of the granted period across reconnects so another restart can retry a partial replay.
+    fun priorReplayStart(context: Context, connectedAt: Long): Long {
+        val prefs = prefs(context)
+        // Older notifications may already have been booked with a different amount or direction.
+        if (prefs.getInt(K_REPLAY_PARSE_FORMAT, 0) != REPLAY_PARSE_FORMAT) {
+            prefs.edit()
+                .putInt(K_REPLAY_PARSE_FORMAT, REPLAY_PARSE_FORMAT)
+                .putLong(K_REPLAY_SINCE, connectedAt)
+                .remove(K_LEGACY_LAST_ALIVE)
+                .apply()
+            return 0L
+        }
+        val previous = prefs.getLong(K_REPLAY_SINCE, prefs.getLong(K_LEGACY_LAST_ALIVE, 0L))
+        if (!prefs.contains(K_REPLAY_SINCE) || previous !in 1L..connectedAt) {
+            val start = previous.takeIf { it in 1L..connectedAt } ?: connectedAt
+            prefs.edit().putLong(K_REPLAY_SINCE, start).remove(K_LEGACY_LAST_ALIVE).apply()
+        }
+        return previous
     }
 
-    fun lastAliveAt(context: Context): Long = prefs(context).getLong(K_LAST_ALIVE, 0L)
+    fun clearReplayStart(context: Context) {
+        prefs(context).edit().remove(K_REPLAY_SINCE).remove(K_LEGACY_LAST_ALIVE).apply()
+    }
 
     fun markEverEnabled(context: Context) {
         prefs(context).edit().putBoolean(K_EVER_ENABLED, true).apply()

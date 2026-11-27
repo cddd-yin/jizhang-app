@@ -28,17 +28,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yang.jizhang.data.PendingBill
+import com.yang.jizhang.engine.AutoBookEngine
+import com.yang.jizhang.engine.NotificationReplayPolicy
 import com.yang.jizhang.engine.payment.ScreenPaymentPolicy
 import java.text.DateFormat
 import java.util.Date
@@ -109,12 +113,17 @@ internal fun PendingConfirmDialog(
     onIgnore: () -> Unit,
 ) {
     val language = LocalVoyagerLanguage.current
+    val context = LocalContext.current
     var amountText by rememberSaveable(pending.id) {
         mutableStateOf(
             "${pending.amountCents / 100}.${(pending.amountCents % 100).toString().padStart(2, '0')}"
         )
     }
     var isIncome by rememberSaveable(pending.id) { mutableStateOf(pending.isIncome) }
+    val suggestedCategory = remember(context, pending, isIncome) {
+        AutoBookEngine.categoryForPending(context, pending, isIncome)
+    }
+    val category = language.category(suggestedCategory)
     val amountCents = amountText.toBigDecimalOrNull()?.movePointRight(2)?.toLong() ?: 0L
     val confirmsDuplicate = possibleDuplicate == (amountCents to isIncome)
 
@@ -126,13 +135,17 @@ internal fun PendingConfirmDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(pendingBillDetails(pending, language), style = MaterialTheme.typography.bodyMedium)
+                Text(language("自动分类 · $category", "Auto category · $category"), style = MaterialTheme.typography.bodySmall)
                 Text(
                     when (val reason = pending.reason) {
                         null -> if (ScreenPaymentPolicy.isScreenEvent(pending.eventKey)) {
                             language("来自支付成功页。请核对金额后入账。", "Detected on a payment success screen. Check the amount before saving.")
                         } else language("请核对金额与收支方向", "Check the amount and whether this is income or an expense.")
                         "金额疑似被截断" -> language(reason, "Part of the amount may be missing.")
+                        "通知含多个不同金额" -> language(reason, "The notification contains several different amounts.")
+                        "金额缺少明确单位" -> language(reason, "The notification does not state the currency clearly.")
                         "识别置信度低" -> language(reason, "The amount could not be identified reliably.")
+                        NotificationReplayPolicy.DELAYED_REVIEW_REASON -> language(reason, "Recovered after reconnecting. Check whether it was already recorded.")
                         ScreenPaymentPolicy.POSSIBLE_DUPLICATE_REASON -> language(reason, "This may match a payment detected on screen.")
                         else -> reason
                     },
@@ -186,7 +199,7 @@ internal fun PendingConfirmDialog(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                 if (confirmsDuplicate) {
                     Text(
-                        language("账本中已有时间相近的同渠道、同金额支出。如果是另一笔，可以仍然入账。", "The ledger has an expense for the same amount and payment provider around this time. Save only if this is a separate payment."),
+                        language("账本中已有时间相近、金额和收支方向相同的记录。如果是另一笔，可以仍然入账。", "The ledger has a transaction of the same amount and direction around this time. Save only if this is a separate transaction."),
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 8.dp),
                     )

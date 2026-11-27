@@ -64,9 +64,9 @@ enum class JzStyle(
     internal val blurRadius: Int = 0,
     internal val indicator: TabIndicator = TabIndicator.PILL,
 ) {
-    VOYAGER("Voyager", "月账页、五线谱和档案内页", shapeSet(2, 5, 8, 11, 16),
-        titleSize = 32, titleWeight = FontWeight.SemiBold, navRadius = 12, navHeight = 60, navInset = 14,
-        blurRadius = 12, indicator = TabIndicator.VOYAGER),
+    VOYAGER("Voyager", "重返未来：1999 暗房纸片与减法排印", shapeSet(0, 1, 2, 2, 4),
+        titleSize = 30, titleWeight = FontWeight.Normal, navRadius = 0, navHeight = 56, navInset = 0,
+        blurRadius = 0, indicator = TabIndicator.VOYAGER),
     GLASS("玻璃", "大圆角卡片和磨砂底栏", shapeSet(8, 12, 16, 22, 28), blurRadius = 22),
     COMPACT("紧凑", "小圆角卡片和实底底栏", shapeSet(6, 8, 12, 14, 18)),
     IOS("苹果 iOS", "大标题、分组卡片和悬浮磨砂底栏", shapeSet(9, 12, 16, 20, 28),
@@ -162,9 +162,9 @@ object ThemePrefs {
             .edit().putString(KEY_STYLE, style.name).apply()
     }
 
-    fun font(context: Context): JzFontChoice? {
+    fun font(context: Context): JzFontChoice {
         val saved = context.getSharedPreferences("jizhang_prefs", Context.MODE_PRIVATE).getString(KEY_FONT, null)
-        return JzFontChoice.entries.firstOrNull { it.name == saved }
+        return JzFontChoice.entries.firstOrNull { it.name == saved } ?: JzFontChoice.DEFAULT
     }
 
     fun saveFont(context: Context, font: JzFontChoice) {
@@ -217,8 +217,9 @@ private class Surfaces(page: Long, card: Long, panel: Long, text: Long, muted: L
     val border = Color(border)
 }
 
-private val voyagerLight = Surfaces(0xFFE7E2D7, 0xFFF5F0E5, 0xFFE2DBCD, 0xFF25262D, 0xFF5D584F, 0xFF9C8A72)
-private val voyagerDark = Surfaces(0xFF151821, 0xFF20242F, 0xFF2A2F3C, 0xFFF1EADC, 0xFFC1BBB1, 0xFF656274)
+// 1999 官方实机取色：暖炭黑底 + 复古羊皮纸片 + 烧赭橙点睛（告别发蓝暗灰与泥巴土黄）
+private val voyagerLight = Surfaces(0xFFE3DDD0, 0xFFF3EEE2, 0xFFD9D2C3, 0xFF24211D, 0xFF6F6A61, 0xFFB8B0A0)
+private val voyagerDark = Surfaces(0xFF151413, 0xFF1F1E1C, 0xFF272523, 0xFFEDE7DB, 0xFF8C867C, 0xFF47433D)
 private val neutralLight = Surfaces(0xFFFAFAFA, 0xFFFFFFFF, 0xFFF5F5F5, 0xFF404040, 0xFF666666, 0xFFE6E6E6)
 private val neutralDark = Surfaces(0xFF171717, 0xFF262626, 0xFF303030, 0xFFE5E5E5, 0xFFA1A1A1, 0xFF2E2E2E)
 private val compactLight = Surfaces(0xFFF3F5F8, 0xFFFCFDFE, 0xFFE7ECF2, 0xFF242E3B, 0xFF4B5768, 0xFFCAD2DE)
@@ -243,7 +244,7 @@ private fun JzStyle.surfaces(dark: Boolean): Surfaces = when (this) {
 }
 
 internal fun JzStyle.defaultAccent(dark: Boolean): Color = when (this) {
-    JzStyle.VOYAGER -> if (dark) Color(0xFFDEC393) else Color(0xFF725025)
+    JzStyle.VOYAGER -> if (dark) Color(0xFFC96839) else Color(0xFFBE5B2D)
     JzStyle.IOS -> if (dark) Color(0xFF459EFF) else Color(0xFF0063CE)
     JzStyle.ORIGIN_OS -> if (dark) Color(0xFF91B1FF) else Color(0xFF3159CD)
     JzStyle.PAPER -> if (dark) Color(0xFFF0B28A) else Color(0xFF8C3D26)
@@ -259,7 +260,7 @@ internal fun styleColors(style: JzStyle, dark: Boolean, accent: Color): ColorSch
     val base = if (dark) darkColorScheme() else lightColorScheme()
     return base.copy(
         primary = accent,
-        onPrimary = readableOn(accent),
+        onPrimary = if (style == JzStyle.VOYAGER) Color(0xFFFAF5EC) else readableOn(accent),
         primaryContainer = accent.copy(alpha = if (dark) 0.18f else 0.12f).compositeOver(palette.card),
         onPrimaryContainer = palette.text,
         secondary = palette.card,
@@ -280,8 +281,8 @@ internal fun styleColors(style: JzStyle, dark: Boolean, accent: Color): ColorSch
         surfaceContainerHigh = palette.panel,
         surfaceContainerHighest = palette.panel,
         surfaceTint = accent,
-        outline = palette.border,
-        outlineVariant = palette.border,
+        outline = if (style == JzStyle.VOYAGER) palette.border.copy(alpha = if (dark) 0.28f else 0.26f) else palette.border,
+        outlineVariant = if (style == JzStyle.VOYAGER) palette.border.copy(alpha = if (dark) 0.50f else 0.46f) else palette.border,
         error = if (dark) ExpenseDark else if (style == JzStyle.VOYAGER) VoyagerExpenseLight else ExpenseLight,
         onError = Color.White,
         errorContainer = if (dark) Color(0xFF3B1A1C) else Color(0xFFFDE9E9),
@@ -341,9 +342,26 @@ internal fun JzStyle.typography(font: JzFontChoice = JzFontChoice.DEFAULT): Typo
     }
     val density = if (this == JzStyle.COMPACT) -1 else 0
     return Typography(
-        displayLarge = TextStyle(fontFamily = amounts, fontSize = 44.sp, fontWeight = FontWeight.SemiBold),
-        displayMedium = TextStyle(fontFamily = amounts, fontSize = 30.sp, fontWeight = FontWeight.Medium),
-        displaySmall = TextStyle(fontFamily = amounts, fontSize = 16.sp, fontWeight = FontWeight.Medium),
+        displayLarge = TextStyle(
+            fontFamily = amounts,
+            fontSize = 44.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.8).sp,
+            fontFeatureSettings = "tnum",
+        ),
+        displayMedium = TextStyle(
+            fontFamily = amounts,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.4).sp,
+            fontFeatureSettings = "tnum",
+        ),
+        displaySmall = TextStyle(
+            fontFamily = amounts,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = "tnum",
+        ),
         headlineLarge = TextStyle(fontFamily = heading, fontSize = titleSize.sp, fontWeight = titleWeight),
         headlineMedium = TextStyle(fontFamily = heading, fontSize = 28.sp, fontWeight = titleWeight),
         headlineSmall = TextStyle(fontFamily = heading, fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
@@ -376,8 +394,28 @@ internal fun PageTitle(text: String, modifier: androidx.compose.ui.Modifier = an
 /** 实际生效的深浅模式（强制浅/深色时与系统不一致，语义色据此取值） */
 val LocalJzDark = androidx.compose.runtime.staticCompositionLocalOf { true }
 
-private val VoyagerIncomeLight = Color(0xFF08613E)
-private val VoyagerExpenseLight = Color(0xFF9D2733)
+private val VoyagerIncomeLight = Color(0xFF1D6B4B)
+private val VoyagerExpenseLight = Color(0xFFA6342E)
+/** 《重返未来：1999》官方实机高对比羊皮纸片与烧赭橙点睛色 */
+internal val R99Paper = Color(0xFFEAE3D3)
+internal val R99PaperLight = Color(0xFFF6F1E6)
+internal val R99Ink = Color(0xFF23201C)
+internal val R99MutedInk = Color(0xFF6D685F)
+internal val R99Terracotta = Color(0xFFC96839)
+internal val R99TerracottaLight = Color(0xFFBE5B2D)
+internal val R99Sage = Color(0xFF5D8A76)
+internal val R99Brass = Color(0xFFD2B88C)
+
+internal val VoyagerSignalDark = R99Terracotta
+internal val VoyagerSignalLight = R99TerracottaLight
+
+@Composable
+internal fun voyagerSignalColor(): Color =
+    if (LocalJzDark.current) R99Terracotta else R99TerracottaLight
+
+@Composable
+internal fun r99PaperSurface(): Color =
+    if (LocalJzDark.current) R99Paper else R99PaperLight
 
 @Composable
 fun incomeColor(): Color = when {

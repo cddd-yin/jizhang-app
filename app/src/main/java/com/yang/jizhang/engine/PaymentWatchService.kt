@@ -19,9 +19,21 @@ import kotlinx.coroutines.launch
 class PaymentWatchService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
+        val connectedAt = System.currentTimeMillis()
+        val replaySince = ListenerHealth.priorReplayStart(this, connectedAt)
+        val cutoff = NotificationReplayPolicy.cutoff(replaySince, connectedAt)
         AutoBookEngine.onListenerConnected(this)
         ListenerRecovery.cancel(this)
         Log.i(TAG, "connected")
+        if (cutoff == null) return
+        try {
+            activeNotifications.orEmpty()
+                .filter { it.postTime in cutoff..connectedAt }
+                .sortedBy { it.postTime }
+                .forEach { collect(it, recoveredAt = connectedAt) }
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "active notification recovery unavailable")
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -40,6 +52,10 @@ class PaymentWatchService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        collect(sbn)
+    }
+
+    private fun collect(sbn: StatusBarNotification?, recoveredAt: Long? = null) {
         val n = sbn?.notification ?: return
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
@@ -47,27 +63,38 @@ class PaymentWatchService : NotificationListenerService() {
 
         // 文本提纯：标题 + 正文 + 大文本（聚合通知的子项在大文本里）
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val merged = buildString {
-            append(title)
-            if (text.isNotBlank()) append(' ').append(text)
-            if (bigText.isNotBlank() && bigText != text) append(' ').append(bigText)
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().ifBlank {
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n").orEmpty()
         }
-        if (merged.isBlank()) return
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val body = when {
+            bigText.isBlank() || bigText in text -> text
+            text.isBlank() || text in bigText -> bigText
+            else -> "$text\n$bigText"
+        }
+        val replayed = recoveredAt != null
+        if (pkg == BillParser.VIVO_WALLET_PACKAGE) {
+            WalletNotificationDiagnostics.record(applicationContext, sbn.postTime, "$title\n$body", replayed)
+        }
+        if (title.isBlank() && body.isBlank()) return
 
         val app = applicationContext
         val postTime = sbn.postTime
         val key = sbn.key
+        val delayedReplay = recoveredAt != null && NotificationReplayPolicy.needsReview(postTime, recoveredAt)
         ingestScope.launch {
             try {
-                AutoBookEngine.ingest(
-                    app, pkg, title, merged.removePrefix(title).trim().ifBlank { text }, postTime, key,
+                val result = AutoBookEngine.ingest(
+                    app, pkg, title, body, postTime, key,
+                    delayedReplay = delayedReplay,
                 )
+                if (result != AutoBookEngine.NotificationResult.FILTERED) {
+                    Log.i(TAG, "payment result=$result replayed=$replayed delayed=$delayedReplay")
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "ingest failed", e)
+            } catch (_: Exception) {
+                Log.w(TAG, "ingest failed")
             }
         }
     }

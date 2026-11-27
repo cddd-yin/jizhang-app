@@ -97,7 +97,7 @@ object BillImporter {
                                     merchant = bill.party,
                                     details = bill.description,
                                     isIncome = bill.income,
-                                    learned = CategoryLearner.hint(context, bill.party),
+                                    learned = CategoryLearner.hint(context, bill.party, bill.income),
                                 )
                             },
                             note = note,

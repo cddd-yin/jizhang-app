@@ -45,8 +45,11 @@ fun parseShareText(context: android.content.Context?, raw: String): ShareDraftIt
     if (cents <= 0) return null
 
     val isIncome = INCOME_HINTS.any { text.contains(it) }
-    val category = (context?.let { com.yang.jizhang.util.CategoryLearner.hint(it, text) })
-        ?: CategoryRules.guess(text, isIncome = isIncome)
+    val category = CategoryRules.guess(
+        raw,
+        isIncome = isIncome,
+        learned = context?.let { com.yang.jizhang.util.CategoryLearner.hint(it, text, isIncome) },
+    )
     return ShareDraftItem(
         amountCents = cents,
         isIncome = isIncome,

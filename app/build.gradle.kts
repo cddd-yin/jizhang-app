@@ -13,8 +13,8 @@ android {
         applicationId = "com.yang.jizhang"
         minSdk = 26
         targetSdk = 35
-        versionCode = 60
-        versionName = "5.9.0"
+        versionCode = 62
+        versionName = "5.9.2"
     }
 
     buildTypes {

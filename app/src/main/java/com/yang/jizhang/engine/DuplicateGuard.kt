@@ -28,8 +28,9 @@ object DuplicateGuard {
         eventTime: Long,
         now: Long = System.currentTimeMillis(),
     ): TxEntity? {
-        // 候选范围取宽松：事件时间往前的强证据长窗 + 处理延迟余量
-        val recent = dao.getByTimeRangeOnce(eventTime - STRONG_EVIDENCE_MS, now + 60_000L)
+        // 事件时间窗两侧最多十分钟，处理延迟不会扩大查询范围。
+        val end = minOf(eventTime + STRONG_EVIDENCE_MS, now + 60_000L)
+        val recent = dao.getByTimeRangeOnce(eventTime - STRONG_EVIDENCE_MS, end)
         if (recent.isEmpty()) return null
 
         // 同指纹（同渠道同额同商户）快速路径：仍用事件时间差

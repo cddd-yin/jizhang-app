@@ -2,15 +2,19 @@ package com.yang.jizhang.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.shadow
@@ -48,8 +54,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yang.jizhang.R
 import com.yang.jizhang.data.BudgetDao
 import com.yang.jizhang.data.BudgetEntity
 import com.yang.jizhang.data.TxDao
@@ -65,6 +75,8 @@ import com.yang.jizhang.engine.keepalive.ListenerHealth
 import com.yang.jizhang.util.Periods
 import java.time.YearMonth
 import java.util.Calendar
+
+private const val VOYAGER_RECENT_LIMIT = 5
 
 /**
  * 账本首页：结余大卡 + 预算区（总预算仪表 + 分类/周期预算条）+ 最近交易。
@@ -78,6 +90,7 @@ fun HomeTab(
     listenerState: ListenerHealth.DisplayState,
     screenTracking: Boolean,
     pendingCount: Int,
+    onAdd: () -> Unit,
     onOpenReview: () -> Unit,
     onEdit: (TxEntity) -> Unit,
     onGoRecords: () -> Unit,
@@ -106,7 +119,9 @@ fun HomeTab(
     val monthRange = remember(monthStamp) { com.yang.jizhang.CategoryRules.monthRange(yearNow, monthNow) }
     val monthTxs by dao.watchRange(monthRange[0], monthRange[1] - 1)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val recent by dao.watchRecent(8).collectAsStateWithLifecycle(initialValue = emptyList())
+    val recentLimit = if (voyager) VOYAGER_RECENT_LIMIT else 8
+    val recentFlow = remember(dao, recentLimit) { dao.watchRecent(recentLimit) }
+    val recent by recentFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // 预算（v3.1）：启用中的预算列表 + 最早窗口起的流水（各预算按自己的当前窗口求已用）
     val budgets by budgetDao.watchEnabled().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -134,17 +149,25 @@ fun HomeTab(
     }
 
     LazyColumn(
-        Modifier.fillMaxSize().then(if (voyager) Modifier.statusBarsPadding() else Modifier),
+        Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            top = contentPad.calculateTopPadding(),
-            bottom = contentPad.calculateBottomPadding() + 96.dp,
+            top = if (voyager) 0.dp else contentPad.calculateTopPadding(),
+            bottom = contentPad.calculateBottomPadding() + if (voyager) 32.dp else 96.dp,
         ),
     ) {
         item(key = "header") {
             if (voyager) {
-                VoyagerHomeHeader(monthLabel, incomeTotal, expenseTotal, dailyExpenses, dayStamp % 100) {
-                    onOpenIssue(yearNow, monthNow)
-                }
+                VoyagerHomeHeader(
+                    yearNow = yearNow,
+                    monthNow = monthNow,
+                    period = monthLabel,
+                    income = incomeTotal,
+                    expense = expenseTotal,
+                    dailyExpenses = dailyExpenses,
+                    today = dayStamp % 100,
+                    onAdd = onAdd,
+                    onOpen = { onOpenIssue(yearNow, monthNow) },
+                )
             } else {
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
                     PageTitle(language("账本", "Ledger"))
@@ -188,8 +211,8 @@ fun HomeTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(language("$pendingCount 条待确认账单", "Transactions to review: $pendingCount"), fontWeight = FontWeight.SemiBold)
-                            Text(language("核对金额和收支后入账", "Review the amount and transaction type before saving"), style = MaterialTheme.typography.bodySmall)
+                            Text(language("$pendingCount 条待确认账单", "Pending review: $pendingCount"), fontWeight = FontWeight.SemiBold)
+                            Text(language("核对金额和收支后入账", "Check amount and type before saving."), style = MaterialTheme.typography.bodySmall)
                         }
                         Text(language("查看 ›", "Review ›"), fontSize = 13.sp)
                     }
@@ -281,48 +304,96 @@ fun HomeTab(
             )
         }
 
-        // ── 最近交易 ──
+        // ── 近期流水（Voyager：100% 还原 1999 官方任务清单「左暗底大序号 01/02 + 右暖米白纸条」） ──
         item(key = "recent_label") {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    language("最近交易", "Recent transactions"),
-                    fontFamily = if (voyager) MaterialTheme.typography.titleLarge.fontFamily else null,
-                    fontSize = if (voyager) 20.sp else 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).then(if (voyager) Modifier.semantics { heading() } else Modifier),
-                )
-                Text(
-                    language("全部 ›", "See all ›"),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable(onClick = onGoRecords).padding(4.dp),
-                )
+            if (voyager) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        language("近期流水", "Recent entries"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    Text(
+                        language("全部账单 ›", "All ›"),
+                        fontSize = 12.sp,
+                        color = voyagerSignalColor(),
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = onGoRecords)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        language("最近交易", "Recent activity"),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        language("全部 ›", "See all ›"),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onGoRecords).padding(4.dp),
+                    )
+                }
             }
         }
         if (recent.isEmpty()) {
             item(key = "recent_empty") {
+                val shape = cardShape()
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = shape,
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                        .shadow(if (voyager) 0.dp else 3.dp, MaterialTheme.shapes.large),
+                        .shadow(cardElevation(), shape),
                 ) {
                     EmptyState(
                         language("还没有记录", "No transactions yet"),
-                        language("点右下角 + 记一笔，支付后也会自动记录", "Tap + to add a transaction. Payments may also be recorded automatically."),
+                        if (voyager) language("点上方橙色 + 记一笔，支付后也会自动记录", "Tap + above to add a transaction, or let payments record automatically.")
+                        else language("点右下角 + 记一笔，支付后也会自动记录", "Tap + to add a transaction. Payments may also be recorded automatically."),
                     )
+                }
+            }
+        } else if (voyager) {
+            item(key = "recent_card") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                    recent.forEachIndexed { i, tx ->
+                        val day = remember(tx.id, language) { formatDay(tx.time, language) }
+                        Reverse99PaperSlipRow(
+                            index = i,
+                            tx = tx,
+                            metaLabel = day,
+                            onClick = { onEdit(tx) },
+                            onArchive = { onArchive(tx) },
+                        )
+                    }
                 }
             }
         } else {
             item(key = "recent_card") {
+                val shape = cardShape()
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = shape,
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                        .shadow(if (voyager) 0.dp else 3.dp, MaterialTheme.shapes.large),
+                        .shadow(cardElevation(), shape),
                 ) {
                     Column {
                         recent.forEachIndexed { i, tx ->
@@ -339,15 +410,16 @@ fun HomeTab(
                 }
             }
         }
-        // ── 预算区（总预算仪表 + 分类/周期预算条） ──
-        if (voyager) item(key = "budget") {
-            BudgetCard(
-                budgets = budgets,
-                budgetTxs = budgetTxs,
-                monthLabel = monthLabel,
-                onClick = onOpenBudgets,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+        // ── 预算区：Voyager 复刻 1999 角色信任度极简无盒细横条（不做花哨大圆盘盒子！） ──
+        if (voyager) {
+            item(key = "budget") {
+                VoyagerQuotaStrip(
+                    budgets = budgets,
+                    budgetTxs = budgetTxs,
+                    onClick = onOpenBudgets,
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 8.dp),
+                )
+            }
         }
     }
 }
@@ -379,116 +451,522 @@ internal val VoyagerIvory = Color(0xFFF6F0FC)
 
 @Composable
 private fun VoyagerHomeHeader(
+    yearNow: Int,
+    monthNow: Int,
     period: String,
     income: Long,
     expense: Long,
     dailyExpenses: List<Long>,
     today: Int,
+    onAdd: () -> Unit,
     onOpen: () -> Unit,
 ) {
     val language = LocalVoyagerLanguage.current
     val scheme = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-        color = scheme.surface,
-        shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    val dark = LocalJzDark.current
+    val signal = voyagerSignalColor()
+    val balance = income - expense
+
+    Column(Modifier.fillMaxWidth()) {
+        // ── 1. 纯正 1999 构成主义静物档案头景（无人物立绘：星轨细线 + 孤立小提琴静物 + 星芒 + 官方烧赭橙脉冲签名） ──
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .background(if (dark) Color(0xFF131211) else Color(0xFF1A1918)),
+        ) {
+            // 极淡胶片暗房肌理底纹
+            Image(
+                painter = painterResource(R.drawable.r99_tex_dark_canvas),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.90f,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // 构成主义细线星轨与坐标刻度（纯几何克制排印，不画廉价粗框）
+            Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width * 0.78f
+                val cy = size.height * 0.50f
+                val r1 = size.height * 0.44f
+                val r2 = size.height * 0.64f
+                val brass = R99Brass.copy(alpha = 0.20f)
+                val faint = R99Brass.copy(alpha = 0.10f)
+                drawCircle(brass, radius = r1, center = Offset(cx, cy), style = Stroke(0.7.dp.toPx()))
+                drawCircle(faint, radius = r2, center = Offset(cx, cy), style = Stroke(0.6.dp.toPx()))
+                // 水平与垂直档案基准细线
+                drawLine(faint, Offset(cx - r2 * 1.15f, cy), Offset(size.width, cy), strokeWidth = 0.6.dp.toPx())
+                drawLine(faint, Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 0.6.dp.toPx())
+                // 轨道上的细小烧赭橙星点
+                drawCircle(R99Terracotta.copy(alpha = 0.85f), radius = 2.6.dp.toPx(), center = Offset(cx - r1 * 0.72f, cy - r1 * 0.69f))
+                drawCircle(R99Brass.copy(alpha = 0.70f), radius = 1.8.dp.toPx(), center = Offset(cx + r1 * 0.55f, cy + r1 * 0.83f))
+            }
+            // 超低对比古典衬线年代/主题背景字（复刻 1999 实机 STORY 暗底大字）
+            Text(
+                text = "1999",
+                style = MaterialTheme.typography.displayLarge.copy(
+                    fontSize = 86.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 6.sp,
+                ),
+                color = R99Paper.copy(alpha = 0.055f),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 8.dp, bottom = 0.dp),
+            )
+            // 右侧静物陈列：远旅官方油画小提琴与琴弓（纯物件档案构图，无人物）
+            Image(
+                painter = painterResource(R.drawable.r99_voyager_violin),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alpha = 0.94f,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .statusBarsPadding()
+                    .padding(end = 14.dp, top = 8.dp)
+                    .width(154.dp),
+            )
+            // 右上角点缀：官方暖金星芒饰件
+            Image(
+                painter = painterResource(R.drawable.r99_voyager_stars),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                alpha = 0.85f,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 20.dp, top = 10.dp)
+                    .size(44.dp),
+            )
+            // 底部自然融进画布
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to if (dark) scheme.background else Color(0xFF1A1918),
+                        ),
+                    ),
+            )
+
+            // 左侧档案排印：星灵感几何徽章 + 纪年标题 + 官方烧赭橙脉冲波形图腾
+            Column(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .fillMaxWidth(0.58f)
+                    .padding(start = 18.dp, top = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(period, modifier = Modifier.weight(1f), color = scheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.titleMedium)
-                VoyagerPvWordmark(
-                    modifier = Modifier.width(108.dp),
-                    tint = if (LocalJzDark.current) null else scheme.primary,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.r99_afflatus_star),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(22.dp),
+                    )
+                    Column {
+                        Text(
+                            text = "STAR · %04d·%02d".format(yearNow, monthNow),
+                            fontSize = 10.sp,
+                            letterSpacing = 1.6.sp,
+                            color = R99Brass.copy(alpha = 0.90f),
+                        )
+                        Text(
+                            text = "VOYAGER LEDGER",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 2.0.sp,
+                            ),
+                            color = R99Paper.copy(alpha = 0.72f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = period,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = Color(0xFFF6F1E6),
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(2.dp))
+                Image(
+                    painter = painterResource(R.drawable.r99_voyager_signature),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alpha = 0.90f,
+                    modifier = Modifier.height(38.dp),
                 )
             }
-            VoyagerMusicStaff(Modifier.fillMaxWidth(), fullPhrase = true)
-            Text(language("本月结余", "Monthly balance"), Modifier.padding(top = 5.dp), color = scheme.onSurfaceVariant, fontSize = 13.sp)
-            val balance = income - expense
-            Text(
-                (if (balance < 0) "−" else "") + fmtCents(balance),
-                style = MaterialTheme.typography.displayLarge,
-                fontSize = 40.sp,
-                color = scheme.onSurface,
-            )
-            VoyagerCashFlow(income, expense)
-            HorizontalDivider(color = scheme.outlineVariant)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpen),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+        }
+
+        // ── 2. 核心焦点：实体纹理羊皮纸结余凭证（配官方利齿子儿/纯雨滴/微尘）+ 实心烧赭橙 [+] 记账块 ──
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(top = if (dark) 0.dp else 14.dp)
+                .height(IntrinsicSize.Min),
+        ) {
+            Reverse99PaperSurface(
+                Modifier.weight(1f),
             ) {
-                VoyagerExpenseRegister(dailyExpenses, today, Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(language("本月明细", "This month"), color = scheme.primary, style = MaterialTheme.typography.labelMedium)
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null,
-                        tint = scheme.primary, modifier = Modifier.size(16.dp))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.r99_coin_sharpodonty),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = language("本月结余", "Monthly balance"),
+                            fontSize = 11.sp,
+                            letterSpacing = 0.8.sp,
+                            color = R99MutedInk,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    AnimatedAmountText(
+                        cents = balance,
+                        fontSize = 35.sp,
+                        letterSpacing = (-0.8).sp,
+                        fontFamily = MaterialTheme.typography.displayLarge.fontFamily,
+                        color = if (balance < 0) Color(0xFFA6342E) else R99Ink,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(R99Ink.copy(alpha = 0.16f)))
+                    Spacer(Modifier.height(9.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.r99_coin_clear_drop),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Column {
+                                Text(language("收入", "Income"), fontSize = 10.sp, color = R99MutedInk)
+                                Text(
+                                    fmtCents(income),
+                                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 14.sp),
+                                    color = Color(0xFF286950),
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.r99_coin_dust),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Column {
+                                Text(language("支出", "Expenses"), fontSize = 10.sp, color = R99MutedInk)
+                                Text(
+                                    fmtCents(expense),
+                                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 14.sp),
+                                    color = R99Ink,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 右联：无缝紧贴的 1999 招牌实心烧赭橙 [+] 记账方块
+            Box(
+                Modifier
+                    .width(64.dp)
+                    .fillMaxHeight()
+                    .background(signal)
+                    .clickable(role = Role.Button, onClick = onAdd),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .size(4.dp)
+                        .background(Color(0xFFFAF5EC).copy(alpha = 0.72f)),
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Add,
+                        contentDescription = language("记一笔", "Add entry"),
+                        tint = Color(0xFFFAF5EC),
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Text(
+                        text = language("记账", "ADD"),
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = Color(0xFFFAF5EC).copy(alpha = 0.92f),
+                    )
                 }
             }
         }
+
+        // ── 3. 五线谱短乐句 + 无盒极简每日支出脉搏线 ──
+        VoyagerMusicStaff(
+            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp),
+            fullPhrase = true,
+            inkOverride = if (dark) R99Brass else R99MutedInk,
+        )
+        VoyagerExpenseRegister(
+            expenses = dailyExpenses,
+            today = today,
+            onOpen = onOpen,
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
+        )
     }
 }
 
+/** 极简无盒每日支出细柱线（0 边框、纯靠比例与单点烧赭橙聚焦） */
 @Composable
-private fun VoyagerExpenseRegister(expenses: List<Long>, today: Int, modifier: Modifier = Modifier) {
+private fun VoyagerExpenseRegister(
+    expenses: List<Long>,
+    today: Int,
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val language = LocalVoyagerLanguage.current
     val scheme = MaterialTheme.colorScheme
+    val signal = voyagerSignalColor()
     val peak = expenses.maxOrNull()?.coerceAtLeast(1L) ?: 1L
     val spentDays = expenses.count { it > 0L }
-    Column(modifier.padding(vertical = 6.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(language("每日支出", "Daily spending"), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
-            Text(language("${today}日", "Day $today"), style = MaterialTheme.typography.labelMedium, color = scheme.primary)
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                language("每日支出 · ${today}日（本月已记 $spentDays 天）", "Daily spending · Day $today"),
+                fontSize = 11.sp,
+                color = scheme.onSurfaceVariant,
+            )
+            Text(
+                language("本月明细 ›", "This month ›"),
+                fontSize = 11.sp,
+                color = signal,
+            )
         }
-        Canvas(Modifier.fillMaxWidth().padding(top = 3.dp).height(18.dp).semantics {
-            contentDescription = language("本月已有 ${spentDays} 天记有支出", "Days with expenses this month: $spentDays")
-        }) {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .semantics {
+                    contentDescription = language("本月已有 ${spentDays} 天记有支出", "Days with expenses this month: $spentDays")
+                },
+        ) {
+            if (expenses.isEmpty()) return@Canvas
             val cellWidth = size.width / expenses.size
-            val quiet = scheme.onSurfaceVariant.copy(alpha = .46f)
+            val baseY = size.height - 1.dp.toPx()
+            drawLine(
+                color = scheme.outline,
+                start = Offset(0f, baseY),
+                end = Offset(size.width, baseY),
+                strokeWidth = 0.6.dp.toPx(),
+            )
+            val quiet = scheme.onSurfaceVariant.copy(alpha = 0.22f)
+            val maxBarH = (baseY - 1.dp.toPx()).coerceAtLeast(4.dp.toPx())
             expenses.forEachIndexed { index, amount ->
                 val active = index + 1 == today
                 val fraction = (amount.toDouble() / peak).coerceIn(0.0, 1.0).toFloat()
-                val height = if (amount == 0L) 2.dp.toPx() else 5.dp.toPx() + (size.height - 5.dp.toPx()) * fraction
-                val barWidth = cellWidth * .57f
+                val h = if (amount == 0L) 2.dp.toPx() else 4.dp.toPx() + (maxBarH - 4.dp.toPx()) * fraction
+                val w = (cellWidth * 0.48f).coerceAtLeast(1.8.dp.toPx())
+                val x = cellWidth * index + (cellWidth - w) / 2f
                 drawRect(
-                    color = if (active) scheme.primary else if (amount > 0L) scheme.onSurfaceVariant else quiet,
-                    topLeft = Offset(cellWidth * index + (cellWidth - barWidth) / 2, size.height - height),
-                    size = androidx.compose.ui.geometry.Size(barWidth, height),
+                    color = when {
+                        active -> signal
+                        amount > 0L -> scheme.onSurface.copy(alpha = 0.55f)
+                        else -> quiet
+                    },
+                    topLeft = Offset(x, baseY - h),
+                    size = androidx.compose.ui.geometry.Size(w, h),
                 )
             }
         }
     }
 }
 
+/**
+ * 1999 极简无盒月度预算细横条（复刻角色界面左下「信任度 32%」进度条，彻底告别丑大盒子）。
+ */
 @Composable
-private fun VoyagerCashFlow(income: Long, expense: Long) {
+private fun VoyagerQuotaStrip(
+    budgets: List<BudgetEntity>,
+    budgetTxs: List<TxEntity>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val language = LocalVoyagerLanguage.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        val scale = LocalDensity.current.fontScale
-        if (maxWidth < (244 * scale).dp) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                VoyagerTotal(language("本月收入", "Monthly income"), income)
-                VoyagerTotal(language("本月支出", "Monthly expenses"), expense)
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                VoyagerTotal(language("本月收入", "Monthly income"), income, Modifier.weight(1f))
-                VoyagerTotal(language("本月支出", "Monthly expenses"), expense, Modifier.weight(1f))
-            }
+    val scheme = MaterialTheme.colorScheme
+    val signal = voyagerSignalColor()
+
+    class Progress(val budget: BudgetEntity, val spent: Long)
+    val progresses = remember(budgets, budgetTxs) {
+        budgets.map { b ->
+            val win = Periods.currentWindow(b.period)
+            val spent = budgetTxs
+                .filter { !it.isIncome && it.time in win[0] until win[1] }
+                .filter { b.category.isEmpty() || it.category == b.category }
+                .sumOf { it.amountCents }
+            Progress(b, spent)
         }
     }
-}
+    val total = progresses.firstOrNull { it.budget.category.isEmpty() }
+    val cats = progresses.filter { it.budget.category.isNotEmpty() }
 
-@Composable
-private fun VoyagerTotal(label: String, cents: Long, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(fmtCents(cents), style = MaterialTheme.typography.displaySmall, fontSize = 19.sp)
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        HorizontalDivider(thickness = 0.6.dp, color = scheme.outline)
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.r99_coin_clear_drop),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                language("月度预算", "Budget"),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = scheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                language("管理 ›", "Manage ›"),
+                fontSize = 12.sp,
+                color = signal,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (progresses.isEmpty()) {
+            Text(
+                language("尚未设定预算，点此配置月度或分类额度", "Tap to configure a monthly or category budget."),
+                fontSize = 12.sp,
+                color = scheme.onSurfaceVariant,
+            )
+        } else {
+            if (total != null) {
+                val over = total.spent > total.budget.amountCents
+                val remaining = total.budget.amountCents - total.spent
+                val frac = if (total.budget.amountCents > 0L) (total.spent.toFloat() / total.budget.amountCents).coerceIn(0f, 1f) else 0f
+                val pct = (frac * 100f).toInt()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        if (over) language("已超支 ${fmtCents(-remaining)}", "Over ${fmtCents(-remaining)}")
+                        else language("剩余 ${fmtCents(remaining)}", "${fmtCents(remaining)} left"),
+                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 18.sp),
+                        color = if (over) expenseColor() else scheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "$pct%",
+                        style = MaterialTheme.typography.displaySmall.copy(fontSize = 14.sp),
+                        color = if (over) expenseColor() else signal,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).background(scheme.surfaceVariant)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(frac)
+                            .height(3.dp)
+                            .background(if (over) expenseColor() else signal),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                val advice = remember(total.budget, total.spent) {
+                    com.yang.jizhang.util.BudgetAdvisor.advise(total.budget, total.spent)
+                }
+                Text(
+                    language.budgetAdvice(advice),
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+            if (cats.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                cats.forEach { p ->
+                    val over = p.spent > p.budget.amountCents
+                    val frac = if (p.budget.amountCents > 0L) (p.spent.toFloat() / p.budget.amountCents).coerceIn(0f, 1f) else 0f
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            language.category(p.budget.category),
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.width(62.dp),
+                        )
+                        Box(Modifier.weight(1f).height(2.5.dp).background(scheme.surfaceVariant)) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(frac)
+                                    .height(2.5.dp)
+                                    .background(if (over) expenseColor() else R99Sage),
+                            )
+                        }
+                        Text(
+                            "${fmtCents(p.spent)} / ${fmtCents(p.budget.amountCents)}",
+                            style = MaterialTheme.typography.displaySmall.copy(fontSize = 11.sp),
+                            color = if (over) expenseColor() else scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -568,17 +1046,20 @@ private fun BudgetCard(
     modifier: Modifier = Modifier,
 ) {
     val language = LocalVoyagerLanguage.current
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val shape = cardShape()
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large,
-        modifier = modifier.fillMaxWidth().shadow(3.dp, MaterialTheme.shapes.large),
+        shape = shape,
+        border = cardBorder(),
+        modifier = modifier.fillMaxWidth().shadow(cardElevation(), shape),
     ) {
         Column(
-            Modifier.clickable(onClick = onClick).padding(vertical = 18.dp).fillMaxWidth(),
+            Modifier.clickable(onClick = onClick).padding(vertical = 16.dp).fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -605,15 +1086,41 @@ private fun BudgetCard(
             val cats = progresses.filter { it.budget.category.isNotEmpty() }
 
             if (progresses.isEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Text(language("设置预算", "Set a budget"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    language("总预算或分类预算，每月 / 每周自动重置", "Set an overall or category budget that resets weekly or monthly"),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
+                if (voyager) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                language("设置预算", "Set a budget"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                language("去设置 ›", "Set up ›"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = voyagerSignalColor(),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            language("总预算或分类预算，每月 / 每周自动重置", "Set an overall or category budget that resets weekly or monthly"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    Text(language("设置预算", "Set a budget"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        language("总预算或分类预算，每月 / 每周自动重置", "Set an overall or category budget that resets weekly or monthly"),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
             } else {
                 // 总预算仪表（任意周期）
                 if (total != null) {
@@ -625,17 +1132,18 @@ private fun BudgetCard(
                     ) {
                         BudgetGauge(
                             usedFraction = total.spent.toFloat() / total.budget.amountCents,
-                            progressColor = if (over) expenseColor() else MaterialTheme.colorScheme.primary,
+                            progressColor = if (over) expenseColor() else if (voyager) voyagerSignalColor() else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxWidth().height(96.dp),
                         )
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                language("总预算 · ", "Overall budget · ") + Periods.label(total.budget.period) + (if (over) language(" · 已超支", " · Over budget") else ""),
+                                language("总预算 · ", "Overall budget · ") + language.periodLabel(total.budget.period) + (if (over) language(" · 已超支", " · Over budget") else ""),
                                 fontSize = 12.sp,
                                 color = if (over) expenseColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
                                 fmtCents(if (over) -remaining else remaining),
+                                style = MaterialTheme.typography.displaySmall,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (over) expenseColor() else MaterialTheme.colorScheme.onSurface,
@@ -643,7 +1151,7 @@ private fun BudgetCard(
                         }
                     }
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
@@ -662,7 +1170,7 @@ private fun BudgetCard(
                         com.yang.jizhang.util.BudgetAdvisor.advise(total.budget, total.spent)
                     }
                     Text(
-                        advice.message,
+                        language.budgetAdvice(advice),
                         fontSize = 12.sp,
                         color = when (advice.pace) {
                             com.yang.jizhang.util.BudgetAdvisor.Pace.OVER,
@@ -670,13 +1178,13 @@ private fun BudgetCard(
                             -> expenseColor()
                             else -> MaterialTheme.colorScheme.primary
                         },
-                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
                     )
                 }
                 // 分类/周期预算条
                 if (cats.isNotEmpty()) {
                     Spacer(Modifier.height(if (total != null) 10.dp else 4.dp))
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         cats.forEach { p ->
                             val over = p.spent > p.budget.amountCents
                             val frac = if (p.budget.amountCents > 0) {
@@ -691,7 +1199,7 @@ private fun BudgetCard(
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            p.budget.category,
+                                            language.category(p.budget.category),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.weight(1f),
@@ -705,12 +1213,12 @@ private fun BudgetCard(
                                     Spacer(Modifier.height(4.dp))
                                     Box(
                                         Modifier.fillMaxWidth().height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp))
+                                            .clip(if (voyager) Reverse99CutShape else RoundedCornerShape(2.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant),
                                     ) {
                                         Box(
                                             Modifier.fillMaxWidth(frac).height(4.dp)
-                                                .clip(RoundedCornerShape(2.dp))
+                                                .clip(if (voyager) Reverse99CutShape else RoundedCornerShape(2.dp))
                                                 .background(if (over) expenseColor() else MaterialTheme.colorScheme.primary),
                                         )
                                     }
@@ -720,8 +1228,8 @@ private fun BudgetCard(
                         Text(
                             language("管理预算 ›", "Manage budgets ›"),
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
+                            color = if (voyager) voyagerSignalColor() else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.End).padding(top = 6.dp),
                         )
                     }
                 }

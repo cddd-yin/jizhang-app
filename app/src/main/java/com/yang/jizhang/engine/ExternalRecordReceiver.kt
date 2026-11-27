@@ -40,8 +40,7 @@ class ExternalRecordReceiver : BroadcastReceiver() {
         val note = intent.getStringExtra("note")?.takeIf { it.isNotBlank() } ?: "外部记账"
         val isIncome = (intent.getStringExtra("type") ?: "expense").equals("income", true)
         val category = intent.getStringExtra("category")?.takeIf { it in CategoryStore.all(app) }
-            ?: CategoryLearner.hint(app, note)
-            ?: CategoryRules.guess(note, isIncome = isIncome)
+            ?: CategoryRules.guess(note, isIncome = isIncome, learned = CategoryLearner.hint(app, note, isIncome))
 
         val now = System.currentTimeMillis()
         val tx = TxEntity(

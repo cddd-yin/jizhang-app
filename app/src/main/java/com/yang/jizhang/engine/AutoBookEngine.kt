@@ -9,12 +9,13 @@ import com.yang.jizhang.data.Source
 import com.yang.jizhang.data.TxEntity
 import com.yang.jizhang.engine.keepalive.ChannelIds
 import com.yang.jizhang.engine.keepalive.ListenerHealth
-import com.yang.jizhang.engine.payment.DetectedPayment
 import com.yang.jizhang.engine.payment.ScreenPaymentMonitor
 import com.yang.jizhang.engine.payment.ScreenPaymentPolicy
+import com.yang.jizhang.engine.payment.VisiblePaymentCapture
 import com.yang.jizhang.util.BudgetAlertHelper
+import com.yang.jizhang.util.CategoryLearner
+import com.yang.jizhang.util.CategoryStore
 import java.security.MessageDigest
-import java.util.UUID
 
 /**
  * v4.0.0 引擎重写：自动入账编排（替代旧 PaymentListener.saveAutoTransaction 散落逻辑）。
@@ -28,9 +29,19 @@ object AutoBookEngine {
     internal enum class ReviewResult { SAVED, ALREADY_HANDLED, POSSIBLE_DUPLICATE }
 
     /** 监听器收到通知的统一入口（监听器工作协程内调用） */
-    suspend fun ingest(context: Context, pkg: String, title: String, text: String, postTime: Long, notificationKey: String) {
-        if (!BillParser.mightBeBill(pkg, title, text)) return
-        val bill = BillParser.parse(pkg, title, text) ?: return
+    internal enum class NotificationResult { FILTERED, UNPARSED, DUPLICATE, BOOKED, REVIEW }
+
+    internal suspend fun ingest(
+        context: Context,
+        pkg: String,
+        title: String,
+        text: String,
+        postTime: Long,
+        notificationKey: String,
+        delayedReplay: Boolean = false,
+    ): NotificationResult {
+        if (!BillParser.mightBeBill(pkg, title, text)) return NotificationResult.FILTERED
+        val bill = BillParser.parse(pkg, title, text) ?: return NotificationResult.UNPARSED
         val app = context.applicationContext
 
         val db = (app as JizhangApp).db
@@ -39,22 +50,35 @@ object AutoBookEngine {
             val pendingDao = db.pendingBillDao()
             val window = ScreenPaymentPolicy.REVIEW_WINDOW_MS
             val automaticKey = "AUTO|${bill.fingerprint}|${postTime / 25_000}"
+            val nearbyTransactions = if (bill.channel == Source.VIVO_WALLET) {
+                emptyList()
+            } else {
+                dao.getByTimeRangeOnce(postTime - window, postTime + window)
+            }
+            val walletAlreadyRecorded = nearbyTransactions.any {
+                it.source == Source.VIVO_WALLET && it.isIncome == bill.isIncome && it.amountCents == bill.amountCents
+            }
             val screenAlsoSawPayment = !bill.isIncome && bill.channel in setOf(Source.WECHAT, Source.ALIPAY) && (
                 pendingDao.hasNearbyScreenPayment(bill.channel, bill.amountCents, postTime - window, postTime + window) ||
-                    dao.getByTimeRangeOnce(postTime - window, postTime + window).any {
+                    nearbyTransactions.any {
                         it.source == bill.channel && !it.isIncome && it.amountCents == bill.amountCents &&
                             ScreenPaymentPolicy.isConfirmedScreen(it.dedupeKey)
                     }
                 )
-            if (bill.needsReview || screenAlsoSawPayment) {
-                if (screenAlsoSawPayment && dao.findByDedupeKey(automaticKey) != null) return@withTransaction null
+            val silentReview = screenAlsoSawPayment || walletAlreadyRecorded || delayedReplay
+            if (bill.needsReview || silentReview) {
+                if (silentReview && dao.findByDedupeKey(automaticKey) != null) return@withTransaction null
                 val eventKey = MessageDigest.getInstance("SHA-256")
                     .digest("$notificationKey|$postTime|${bill.fingerprint}".toByteArray(Charsets.UTF_8))
                     .joinToString("") { "%02x".format(it) }
                 pendingDao.pruneHandled(System.currentTimeMillis() - REVIEW_REPLAY_WINDOW_MS)
                 if (dao.findByDedupeKey(ScreenPaymentPolicy.CONFIRMED_PREFIX + eventKey) != null) return@withTransaction null
-                val reason = if (screenAlsoSawPayment) ScreenPaymentPolicy.POSSIBLE_DUPLICATE_REASON else bill.reviewReason
-                val rawSnippet = if (screenAlsoSawPayment) null
+                val reason = when {
+                    delayedReplay -> NotificationReplayPolicy.DELAYED_REVIEW_REASON
+                    screenAlsoSawPayment -> ScreenPaymentPolicy.POSSIBLE_DUPLICATE_REASON
+                    else -> bill.reviewReason
+                }
+                val rawSnippet = if (silentReview) null
                 else bill.classificationDetails.ifBlank { bill.rawSnippet.orEmpty() }.ifBlank { null }
                 val id = pendingDao.insert(
                     PendingBill(
@@ -66,20 +90,15 @@ object AutoBookEngine {
                         transactionTime = postTime,
                         reason = reason,
                         rawSnippet = rawSnippet,
+                        suggestedCategory = categoryForBill(app, bill),
                     ),
                 )
-                val intake = if (screenAlsoSawPayment) Intake.SILENT_REVIEW else Intake.REVIEW
+                val intake = if (silentReview) Intake.SILENT_REVIEW else Intake.REVIEW
                 return@withTransaction Ingested(id, intake, reason)
             }
 
             if (DuplicateGuard.findDuplicate(dao, bill, eventTime = postTime) != null) return@withTransaction null
-            val category = CategoryRules.classify(
-                merchant = bill.merchant,
-                details = bill.classificationDetails,
-                channel = bill.channel,
-                isIncome = bill.isIncome,
-                learned = com.yang.jizhang.util.CategoryLearner.hint(app, bill.merchant),
-            )
+            val category = categoryForBill(app, bill)
             val id = dao.insertIgnore(
                 TxEntity(
                     amountCents = bill.amountCents,
@@ -92,8 +111,8 @@ object AutoBookEngine {
                 ),
             )
             Ingested(id, Intake.BOOKED, category)
-        } ?: return
-        if (saved.id == -1L) return
+        } ?: return NotificationResult.DUPLICATE
+        if (saved.id == -1L) return NotificationResult.DUPLICATE
 
         when (saved.intake) {
             Intake.REVIEW -> {
@@ -108,22 +127,54 @@ object AutoBookEngine {
                 com.yang.jizhang.widget.WidgetSync.refreshAsync(app)
             }
         }
+        return if (saved.intake == Intake.BOOKED) NotificationResult.BOOKED else NotificationResult.REVIEW
     }
 
-    internal suspend fun queueScreenPayment(context: Context, payment: DetectedPayment, capturedAt: Long) {
+    private fun categoryForBill(context: Context, bill: BillParser.Bill): String =
+        bill.suggestedCategory ?: classify(context, bill.merchant, bill.classificationDetails, bill.channel, bill.isIncome)
+
+    internal fun categoryForPending(context: Context, pending: PendingBill, isIncome: Boolean): String {
+        val category = pending.suggestedCategory
+        if (pending.isIncome == isIncome && category != null && category in CategoryStore.all(context)) return category
+        return classify(context, pending.merchant, pending.rawSnippet, pending.source, isIncome)
+    }
+
+    private fun classify(context: Context, merchant: String, details: String?, source: String, isIncome: Boolean): String =
+        CategoryRules.classify(
+            merchant = merchant,
+            details = details,
+            channel = source,
+            isIncome = isIncome,
+            learned = CategoryLearner.hint(context, merchant, isIncome),
+        )
+
+    internal suspend fun queueScreenPayment(context: Context, capture: VisiblePaymentCapture, capturedAt: Long): Boolean {
         val app = context.applicationContext as JizhangApp
         val db = app.db
-        db.withTransaction {
-            if (!ScreenPaymentMonitor.isEnabled(app)) return@withTransaction
+        return db.withTransaction {
+            if (!ScreenPaymentMonitor.isEnabled(app)) return@withTransaction false
             val pending = db.pendingBillDao()
-            val source = payment.source.label
-            val digest = payment.referenceDigest
-            val eventKey = if (digest != null) ScreenPaymentPolicy.REFERENCE_PREFIX + digest
-            else "${ScreenPaymentPolicy.EVENT_PREFIX}VISIT|${UUID.randomUUID()}"
-            if (db.txDao().findByDedupeKey(ScreenPaymentPolicy.CONFIRMED_PREFIX + eventKey) != null) return@withTransaction
+            val payment = capture.payment
+            val eventKey = capture.eventKey
+            if (capture.fillsCategory) {
+                pending.fillScreenPaymentCategory(eventKey, payment.cents, requireNotNull(payment.suggestedCategory))
+                return@withTransaction false
+            }
+            if (db.txDao().findByDedupeKey(ScreenPaymentPolicy.CONFIRMED_PREFIX + eventKey) != null) return@withTransaction false
             pending.pruneHandled(System.currentTimeMillis() - REVIEW_REPLAY_WINDOW_MS)
-            pending.insert(PendingBill(eventKey = eventKey, amountCents = payment.cents, isIncome = false,
-                merchant = "", source = source, transactionTime = capturedAt, reason = null, rawSnippet = null))
+            pending.insert(
+                PendingBill(
+                    eventKey = eventKey,
+                    amountCents = payment.cents,
+                    isIncome = false,
+                    merchant = "",
+                    source = payment.source.label,
+                    transactionTime = capturedAt,
+                    reason = null,
+                    rawSnippet = null,
+                    suggestedCategory = payment.suggestedCategory,
+                ),
+            ) != -1L
         }
     }
 
@@ -164,10 +215,14 @@ object AutoBookEngine {
             val dao = db.txDao()
             val confirmedKey = ScreenPaymentPolicy.CONFIRMED_PREFIX + pending.eventKey
             val window = ScreenPaymentPolicy.REVIEW_WINDOW_MS
-            if (!allowPossibleDuplicate && !isIncome && pending.source in setOf(Source.WECHAT, Source.ALIPAY) &&
+            if (!allowPossibleDuplicate &&
                 dao.getByTimeRangeOnce(pending.transactionTime - window, pending.transactionTime + window).any {
-                    it.dedupeKey != confirmedKey && it.source == pending.source && !it.isIncome && it.amountCents == amountCents &&
-                        ScreenPaymentPolicy.requiresDuplicateReview(pending.eventKey, it.dedupeKey)
+                    it.dedupeKey != confirmedKey && it.isIncome == isIncome && it.amountCents == amountCents &&
+                        (pending.reason == NotificationReplayPolicy.DELAYED_REVIEW_REASON ||
+                            pending.source == Source.VIVO_WALLET || it.source == Source.VIVO_WALLET ||
+                            (!isIncome && pending.source in setOf(Source.WECHAT, Source.ALIPAY) &&
+                                it.source == pending.source &&
+                                ScreenPaymentPolicy.requiresDuplicateReview(pending.eventKey, it.dedupeKey)))
                 }
             ) return@withTransaction ReviewResult.POSSIBLE_DUPLICATE
 
@@ -175,13 +230,7 @@ object AutoBookEngine {
                 TxEntity(
                     amountCents = amountCents,
                     isIncome = isIncome,
-                    category = CategoryRules.classify(
-                        merchant = pending.merchant,
-                        details = pending.rawSnippet,
-                        channel = pending.source,
-                        isIncome = isIncome,
-                        learned = com.yang.jizhang.util.CategoryLearner.hint(app, pending.merchant),
-                    ),
+                    category = categoryForPending(app, pending, isIncome),
                     note = pending.merchant.ifBlank { pending.source },
                     source = pending.source,
                     time = pending.transactionTime,
@@ -201,7 +250,6 @@ object AutoBookEngine {
     /** 监听器连接状态变化时同步健康标记 */
     fun onListenerConnected(context: Context) {
         ListenerHealth.setConnected(true)
-        ListenerHealth.markAlive(context)
         ListenerHealth.markEverEnabled(context)
     }
 

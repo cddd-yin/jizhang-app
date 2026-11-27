@@ -1,6 +1,8 @@
 package com.yang.jizhang.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.outlined.Backspace
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +65,7 @@ import com.yang.jizhang.data.TxEntity
 fun TxEditor(
     tx: TxEntity?,
     onClose: () -> Unit,
-    onSave: (amountCents: Long, isIncome: Boolean, category: String, note: String) -> Unit,
+    onSave: (amountCents: Long, isIncome: Boolean, category: String, note: String, categorySelected: Boolean) -> Unit,
     onArchive: () -> Unit,
     draft: ShareDraftItem? = null,
 ) {
@@ -75,6 +79,7 @@ fun TxEditor(
                 ?: if (tx?.isIncome == true) "收入进账" else "餐饮美食"
         )
     }
+    var categorySelected by remember { mutableStateOf(tx == null) }
     // 分类列表动态：内置 + 自定义（v3.12.0），记账页内可直接新增
     var categories by remember { mutableStateOf(com.yang.jizhang.util.CategoryStore.all(context)) }
     var showAddCategory by remember { mutableStateOf(false) }
@@ -92,6 +97,8 @@ fun TxEditor(
 
     val cents = parseCents(amountText)
     val valid = cents > 0
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val signal = voyagerSignalColor()
 
     Box(
         Modifier
@@ -110,14 +117,32 @@ fun TxEditor(
                 IconButton(onClick = onClose) {
                     Icon(Icons.Outlined.Close, contentDescription = language("关闭", "Close"), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                Text(
-                    if (tx == null) language("记一笔", "Add transaction") else language("编辑账单", "Edit transaction"),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onBackground,
+                if (tx != null) Spacer(Modifier.width(40.dp))
+                Column(
                     modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (tx == null) language("记一笔", "Add transaction") else language("编辑账单", "Edit transaction"),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (tx != null) {
+                        val timeText = remember(tx.time, language) {
+                            java.text.SimpleDateFormat(
+                                language("M月d日 HH:mm", "MMM d, HH:mm"),
+                                language.locale,
+                            ).format(java.util.Date(tx.time))
+                        }
+                        Text(
+                            "$timeText · ${language.sourceLabel(tx.source)}",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 if (tx != null) {
                     IconButton(onClick = onArchive) {
                         Icon(
@@ -126,24 +151,21 @@ fun TxEditor(
                             tint = expenseColor(),
                         )
                     }
-                } else {
-                    Spacer(Modifier.width(48.dp))
                 }
+                val saveBg = if (voyager) signal else MaterialTheme.colorScheme.primary
+                val saveFg = if (voyager) androidx.compose.ui.graphics.Color(0xFFFAF5EC) else MaterialTheme.colorScheme.onPrimary
                 Box(
                     Modifier
                         .padding(end = 8.dp)
                         .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (valid) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        )
+                        .clip(if (voyager) Reverse99CutShape else CircleShape)
+                        .background(if (valid) saveBg else saveBg.copy(alpha = 0.35f))
                         .clickable(enabled = valid) {
-                            onSave(cents, isIncome, category, note.trim())
+                            onSave(cents, isIncome, category, note.trim(), categorySelected)
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Check, contentDescription = language("保存", "Save"), tint = MaterialTheme.colorScheme.onPrimary)
+                    Icon(Icons.Outlined.Check, contentDescription = language("保存", "Save"), tint = saveFg)
                 }
             }
 
@@ -157,11 +179,12 @@ fun TxEditor(
 
                 // ── 支出 / 收入分段 ──
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.large,
+                    color = if (voyager) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.large,
+                    border = if (voyager) BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(Modifier.padding(5.dp)) {
+                    Row(Modifier.padding(if (voyager) 0.dp else 5.dp)) {
                         SegOption(
                             language("支出", "Expense"), Icons.Outlined.ArrowDownward, !isIncome,
                             Modifier.weight(1f),
@@ -184,7 +207,8 @@ fun TxEditor(
                 // ── 分类选择 ──
                 Text(
                     language("分类", "Category"),
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
+                    letterSpacing = if (voyager) 0.6.sp else 0.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -208,7 +232,10 @@ fun TxEditor(
                                     category = cat,
                                     selected = cat == category,
                                     modifier = Modifier.weight(1f),
-                                ) { category = cat }
+                                ) {
+                                    category = cat
+                                    categorySelected = true
+                                }
                             }
                         }
                         // 补齐最后一行空位
@@ -220,8 +247,9 @@ fun TxEditor(
 
                 // ── 备注 ──
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.medium,
+                    color = if (voyager) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.medium,
+                    border = if (voyager) BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     androidx.compose.foundation.text.BasicTextField(
@@ -252,55 +280,138 @@ fun TxEditor(
             }
 
             // ── 金额显示 + 键盘 ──
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = MaterialTheme.shapes.large.copy(bottomEnd = androidx.compose.foundation.shape.ZeroCornerSize, bottomStart = androidx.compose.foundation.shape.ZeroCornerSize),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "¥",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isIncome) incomeColor() else MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true),
+            if (voyager) {
+                val paperAmountColor = when {
+                    amountText.isEmpty() -> R99MutedInk.copy(alpha = 0.6f)
+                    isIncome -> androidx.compose.ui.graphics.Color(0xFF286950)
+                    else -> R99Ink
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    // 1999 实体棉纸纹理金额读数区 + 利齿子儿
+                    Reverse99PaperSurface(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                amountText.ifEmpty { "0.00" },
-                                style = MaterialTheme.typography.displayLarge,
-                                fontSize = 38.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.5).sp,
-                                color = if (isIncome) incomeColor() else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(com.yang.jizhang.R.drawable.r99_coin_sharpodonty),
+                                contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                modifier = Modifier.size(22.dp),
                             )
-                        }
-                        if (amountText.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                language("清空", "Clear"),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { amountText = "" }
-                                    .padding(6.dp),
+                                "¥",
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = paperAmountColor,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true),
+                            ) {
+                                Text(
+                                    amountText.ifEmpty { "0.00" },
+                                    style = MaterialTheme.typography.displayLarge,
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = (-0.5).sp,
+                                    color = paperAmountColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (amountText.isNotEmpty()) {
+                                Text(
+                                    language("清空", "Clear"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = signal,
+                                    modifier = Modifier
+                                        .clickable { amountText = "" }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    // 下方极简暗炭数字键盘
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Keypad(
+                            onDigit = { d -> amountText = appendDigit(amountText, d) },
+                            onDot = { if (!amountText.contains('.')) amountText = amountText.ifEmpty { "0" } + "." },
+                            onBackspace = { amountText = amountText.dropLast(1) },
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.large.copy(
+                        bottomEnd = androidx.compose.foundation.shape.ZeroCornerSize,
+                        bottomStart = androidx.compose.foundation.shape.ZeroCornerSize,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                            val amountColor = when {
+                                amountText.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                isIncome -> incomeColor()
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "¥",
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = amountColor,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true),
+                                ) {
+                                    Text(
+                                        amountText.ifEmpty { "0.00" },
+                                        style = MaterialTheme.typography.displayLarge,
+                                        fontSize = 38.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = (-0.5).sp,
+                                        color = amountColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                if (amountText.isNotEmpty()) {
+                                    Text(
+                                        language("清空", "Clear"),
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { amountText = "" }
+                                            .padding(6.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Keypad(
+                                onDigit = { d -> amountText = appendDigit(amountText, d) },
+                                onDot = { if (!amountText.contains('.')) amountText = amountText.ifEmpty { "0" } + "." },
+                                onBackspace = { amountText = amountText.dropLast(1) },
                             )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Keypad(
-                        onDigit = { d -> amountText = appendDigit(amountText, d) },
-                        onDot = { if (!amountText.contains('.')) amountText = amountText.ifEmpty { "0" } + "." },
-                        onBackspace = { amountText = amountText.dropLast(1) },
-                    )
                 }
             }
         }
@@ -311,6 +422,7 @@ fun TxEditor(
                 onAdded = { name ->
                     categories = com.yang.jizhang.util.CategoryStore.all(context)
                     category = name
+                    categorySelected = true
                     showAddCategory = false
                 },
             )
@@ -327,10 +439,13 @@ private fun SegOption(
     onClick: () -> Unit,
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val activeBg = if (voyager) voyagerSignalColor() else MaterialTheme.colorScheme.primary
+    val activeFg = if (voyager) androidx.compose.ui.graphics.Color(0xFFFFF8EE) else MaterialTheme.colorScheme.onPrimary
     Row(
         modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+            .clip(if (voyager) Reverse99CutShape else RoundedCornerShape(50))
+            .background(if (selected) activeBg else androidx.compose.ui.graphics.Color.Transparent)
             .clickable {
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -342,7 +457,7 @@ private fun SegOption(
         Icon(
             icon,
             contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (selected) activeFg else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(6.dp))
@@ -350,7 +465,7 @@ private fun SegOption(
             label,
             fontSize = 15.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) activeFg else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -373,23 +488,57 @@ private fun CategoryPick(
         },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+        val signal = voyagerSignalColor()
+        val pickShape = if (voyager) Reverse99CutShape else CircleShape
+        val tileBg = if (voyager) {
+            if (selected) signal.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface
+        } else {
+            if (selected) categoryHue(category) else categoryHue(category).copy(alpha = 0.16f)
+        }
         Box(
             Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    if (selected) categoryHue(category) else categoryHue(category).copy(alpha = 0.16f)
+                .size(50.dp)
+                .clip(pickShape)
+                .background(tileBg)
+                .then(
+                    if (voyager) Modifier.border(
+                        if (selected) 1.5.dp else 0.65.dp,
+                        if (selected) signal else MaterialTheme.colorScheme.outlineVariant,
+                        pickShape,
+                    ) else Modifier
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            if (voyager && selected && emoji == null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(4.5.dp)
+                        .background(signal),
+                )
+            }
             if (emoji != null) {
-                Text(emoji, fontSize = 21.sp)
+                androidx.compose.material3.Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else if (voyager) {
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(r99CategoryDrawable(category)),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    modifier = Modifier.size(34.dp),
+                )
             } else {
                 androidx.compose.material3.Icon(
                     categoryIcon(category),
                     contentDescription = null,
                     tint = if (selected) readableOn(categoryHue(category)) else categoryHue(category),
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -398,7 +547,9 @@ private fun CategoryPick(
             label,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) {
+                if (voyager) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.primary
+            } else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = if (language == VoyagerLanguage.ENGLISH) 2 else 1,
             textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
@@ -417,23 +568,29 @@ private fun Keypad(
     val language = LocalVoyagerLanguage.current
     val english = language == VoyagerLanguage.ENGLISH
     val keyHeight = if (english) 48.dp else 52.dp
-    val rowSpacing = if (english) 8.dp else 10.dp
+    val rowSpacing = if (english) 8.dp else 8.dp
     val keys = listOf(
         listOf('1', '2', '3'),
         listOf('4', '5', '6'),
         listOf('7', '8', '9'),
         listOf('.', '0', '⌫'),
     )
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val keyShape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.medium
     Column(verticalArrangement = Arrangement.spacedBy(rowSpacing)) {
         keys.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { k ->
                     Box(
                         Modifier
                             .weight(1f)
                             .height(keyHeight)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clip(keyShape)
+                            .background(if (voyager) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant)
+                            .then(
+                                if (voyager) Modifier.border(0.6.dp, MaterialTheme.colorScheme.outline, keyShape)
+                                else Modifier
+                            )
                             .clickable {
                                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                 when (k) {
@@ -452,7 +609,12 @@ private fun Keypad(
                                 modifier = Modifier.size(22.dp),
                             )
                         } else {
-                            Text(k.toString(), style = MaterialTheme.typography.displaySmall, fontSize = 22.sp)
+                            Text(
+                                k.toString(),
+                                style = MaterialTheme.typography.displaySmall,
+                                fontSize = 22.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 }

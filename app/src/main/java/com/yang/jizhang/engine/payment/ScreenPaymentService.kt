@@ -12,6 +12,7 @@ import com.yang.jizhang.engine.AutoBookEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
@@ -22,20 +23,25 @@ class ScreenPaymentService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val gate = VisiblePaymentGate()
     private var pending: Window? = null
+    private var initialWrite: Job? = null
+    private var remainingRetries = 0
     private val scan = Runnable {
         val window = pending ?: return@Runnable
-        if (inspect(window)) pending = null
-        else handler.postDelayed({
-            if (pending == window) {
-                pending = null
-                inspect(window)
-            }
-        }, 150L)
+        if (inspect(window) || remainingRetries == 0) pending = null
+        else {
+            remainingRetries--
+            scheduleRetry()
+        }
+    }
+
+    private fun scheduleRetry() {
+        handler.postDelayed(scan, 120L)
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         ScreenPaymentMonitor.setConnected(true)
+        Log.i(TAG, "connected enabled=${ScreenPaymentMonitor.isEnabled(this)}")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -50,7 +56,8 @@ class ScreenPaymentService : AccessibilityService() {
         if (pending == window) return
         cancelScan()
         pending = window
-        handler.postDelayed(scan, 150L)
+        remainingRetries = 2
+        handler.postDelayed(scan, 40L)
     }
 
     private fun inspect(window: Window): Boolean {
@@ -61,7 +68,8 @@ class ScreenPaymentService : AccessibilityService() {
             try {
                 if (root.windowId != window.id || PaymentSource.fromPackage(root.packageName) != window.source) return false
                 val reader = WindowReader(window.source)
-                if (reader.visit(root, depth = 0, insideAction = false)) reader.page.result() else null
+                if (!reader.visit(root, depth = 0, insideAction = false)) return false
+                reader.page.result()
             } finally {
                 root.recycle()
             }
@@ -69,17 +77,24 @@ class ScreenPaymentService : AccessibilityService() {
             return false
         }
 
-        if (!gate.accept(window.id, result) || result == null) return true
+        val capture = gate.accept(window.id, result, SystemClock.elapsedRealtime())
+        if (result == null) return false
+        if (capture == null) return true
         val capturedAt = System.currentTimeMillis()
-        writeScope.launch {
+        val priorWrite = initialWrite.takeIf { capture.fillsCategory }
+        val write = writeScope.launch {
             try {
-                AutoBookEngine.queueScreenPayment(app, result, capturedAt)
+                priorWrite?.join()
+                if (AutoBookEngine.queueScreenPayment(app, capture, capturedAt)) {
+                    Log.i(TAG, "payment result=REVIEW")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 Log.w(TAG, "Could not queue payment result")
             }
         }
+        if (!capture.fillsCategory) initialWrite = write
         return true
     }
 

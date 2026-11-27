@@ -1,5 +1,6 @@
 package com.yang.jizhang.engine.payment
 
+import com.yang.jizhang.CategoryRules
 import java.security.MessageDigest
 import java.text.Normalizer
 
@@ -13,9 +14,14 @@ internal enum class PaymentSource(val packageName: String, val label: String) {
     }
 }
 
-internal data class DetectedPayment(val source: PaymentSource, val cents: Long, val referenceDigest: String? = null)
+internal data class DetectedPayment(
+    val source: PaymentSource,
+    val cents: Long,
+    val referenceDigest: String? = null,
+    val suggestedCategory: String? = null,
+)
 
-/** Only keeps the checks and amount needed to recognize a visible result page. */
+/** Retains receipt fields in memory only until this screen has been checked. */
 internal class PaymentPage(private val source: PaymentSource) {
     private var success = false
     private var completionAction = false
@@ -24,13 +30,20 @@ internal class PaymentPage(private val source: PaymentSource) {
     private val labeledAmounts = mutableSetOf<Long>()
     private val referenceDigests = mutableSetOf<String>()
     private var nextValue: Field? = null
+    private var nextCategoryField: CategoryField? = null
+    private val merchants = mutableSetOf<String>()
+    private val items = mutableSetOf<String>()
 
     private enum class Field { PAYMENT_AMOUNT, OTHER_AMOUNT, CURRENCY_AMOUNT, REFERENCE }
+    private enum class CategoryField { MERCHANT, ITEM }
 
     fun observe(label: CharSequence?, actionable: Boolean) {
         if (label.isNullOrBlank() || label.length > 160) return
         val normalized = Normalizer.normalize(label, Normalizer.Form.NFKC)
-        normalized.lineSequence().map(String::trim).filter(String::isNotEmpty).forEach { observeLine(it, actionable) }
+        normalized.lineSequence().map(String::trim).filter(String::isNotEmpty).forEach {
+            observeLine(it, actionable)
+            observeCategoryLine(it, actionable)
+        }
     }
 
     private fun observeLine(text: String, actionable: Boolean) {
@@ -76,10 +89,39 @@ internal class PaymentPage(private val source: PaymentSource) {
         }
     }
 
+    private fun observeCategoryLine(text: String, actionable: Boolean) {
+        val previous = nextCategoryField
+        nextCategoryField = null
+        if (actionable || rejected) return
+
+        val label = text.substringBefore(':').trim()
+        val field = when (label) {
+            in merchantFields -> CategoryField.MERCHANT
+            in itemFields -> CategoryField.ITEM
+            else -> null
+        }
+        val chosenField = field ?: previous?.takeIf { ':' !in text } ?: return
+        val value = if (field == null) text else text.substringAfter(':', "").trim()
+        if (value.isBlank()) {
+            nextCategoryField = chosenField
+            return
+        }
+        val target = if (chosenField == CategoryField.MERCHANT) merchants else items
+        if (value.length <= 80 && target.size < 3) target += value
+    }
+
     fun result(): DetectedPayment? {
         if (!success || !completionAction || rejected || referenceDigests.size > 1) return null
         val chosen = labeledAmounts.ifEmpty { prominentAmounts }.singleOrNull()?.takeIf { it > 0 } ?: return null
-        return DetectedPayment(source, chosen, referenceDigests.singleOrNull())
+        val category = if (merchants.isEmpty() && items.isEmpty()) null else {
+            CategoryRules.classify(
+                merchant = merchants.singleOrNull(),
+                details = items.joinToString("\n") { "商品名称:$it" },
+                channel = source.label,
+                isIncome = false,
+            ).takeUnless { it == "其他" }
+        }
+        return DetectedPayment(source, chosen, referenceDigests.singleOrNull(), category)
     }
 
     private fun digest(reference: String): String = MessageDigest.getInstance("SHA-256")
@@ -98,6 +140,8 @@ internal class PaymentPage(private val source: PaymentSource) {
         val paymentFields = setOf("支付金额", "付款金额", "实际支付", "实付金额", "实付款", "实付")
         val otherAmountFields = setOf("优惠金额", "原价", "优惠", "折扣", "红包抵扣", "余额")
         val referenceFields = setOf("交易单号", "交易号", "支付单号", "微信支付单号", "支付宝交易号")
+        val merchantFields = setOf("商户名称", "商家名称", "收款方", "收款商户")
+        val itemFields = setOf("商品名称", "商品说明", "商品描述", "商品", "服务名称", "消费项目")
         val reference = Regex("[A-Za-z0-9-]{16,48}")
         val labeledReference = Regex("(?:${referenceFields.joinToString("|")})(?:\\s*:\\s*|\\s+)(${reference.pattern})")
         val number = Regex("(?:[0-9]{1,8}|[0-9]{1,2}(?:,[0-9]{3}){2}|[0-9]{1,3},[0-9]{3})(?:\\.[0-9]{1,2})?")

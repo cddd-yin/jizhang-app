@@ -21,7 +21,10 @@ internal object ListenerRecovery {
     fun onDisconnected(context: Context) {
         val app = context.applicationContext
         cancel(app)
-        if (!ListenerHealth.isEnabledInSettings(app)) return
+        if (!ListenerHealth.isEnabledInSettings(app)) {
+            ListenerHealth.clearReplayStart(app)
+            return
+        }
 
         val now = SystemClock.uptimeMillis()
         for (delay in retryDelays) {

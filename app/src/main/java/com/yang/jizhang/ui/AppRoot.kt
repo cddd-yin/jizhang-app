@@ -2,10 +2,8 @@ package com.yang.jizhang.ui
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -203,7 +201,7 @@ fun AppRoot() {
     }
 
     // ── 轮询全部改为 STARTED 感知：退到后台/锁屏时暂停，省电且不空转（v3.5.0）──
-    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
     // 周期记账补账：回到前台即补（含错过的期次），期间每 6 小时复查
     LaunchedEffect(Unit) {
@@ -285,13 +283,17 @@ fun AppRoot() {
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { androidx.compose.material3.SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
+            val hideFab = tab == 3 || (themeStyle == JzStyle.VOYAGER && tab == 0)
+            if (!hideFab) FloatingActionButton(
                 onClick = { adding = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                containerColor = if (themeStyle == JzStyle.VOYAGER) voyagerSignalColor() else MaterialTheme.colorScheme.primary,
+                contentColor = if (themeStyle == JzStyle.VOYAGER) androidx.compose.ui.graphics.Color(0xFFFAF5EC) else MaterialTheme.colorScheme.onPrimary,
+                elevation = if (themeStyle == JzStyle.VOYAGER) {
+                    androidx.compose.material3.FloatingActionButtonDefaults.elevation(2.dp, 4.dp)
+                } else androidx.compose.material3.FloatingActionButtonDefaults.elevation(),
                 shape = when (themeStyle) {
                     JzStyle.GLASS, JzStyle.COMPACT, JzStyle.IOS -> CircleShape
-                    JzStyle.VOYAGER -> MaterialTheme.shapes.extraLarge
+                    JzStyle.VOYAGER -> RoundedCornerShape(1.dp)
                     else -> MaterialTheme.shapes.large
                 },
             ) {
@@ -302,6 +304,7 @@ fun AppRoot() {
     ) { pad ->
         val source = if (useBlur) Modifier.hazeSource(hazeState) else Modifier
         Box(Modifier.fillMaxSize().then(source)) {
+        Reverse99CanvasBackground()
         androidx.compose.animation.AnimatedContent(
             targetState = tab,
             transitionSpec = {
@@ -336,6 +339,7 @@ fun AppRoot() {
                     listenerState = listenerState.value,
                     screenTracking = screenConnected && ScreenPaymentMonitor.isEnabled(context),
                     pendingCount = pending.orEmpty().size,
+                    onAdd = { adding = true },
                     onOpenReview = openReview,
                     onEdit = { editing = it },
                     onGoRecords = { tab = 1 },
@@ -479,12 +483,10 @@ fun AppRoot() {
                 tx = editing,
                 draft = shareDraft,
                 onClose = { adding = false; editing = null; shareDraft = null },
-            onSave = { amount, income, category, note ->
-                val tx = editing
-                // 分类自学习（v3.11.0）：记住这笔的「商户→分类」，下次自动记账直接用
-                com.yang.jizhang.util.CategoryLearner.learn(context, note, category)
-                scope.launch {
-                        if (tx == null) {
+                onSave = { amount, income, category, note, categorySelected ->
+                    val tx = editing
+                    scope.launch {
+                        val saved = if (tx == null) {
                             dao.insertIgnore(
                                 TxEntity(
                                     amountCents = amount,
@@ -495,11 +497,15 @@ fun AppRoot() {
                                     time = System.currentTimeMillis(),
                                     dedupeKey = "MANUAL|${System.nanoTime()}",
                                 )
-                            )
+                            ) != -1L
                         } else {
                             dao.update(
                                 tx.copy(amountCents = amount, isIncome = income, category = category, note = note)
                             )
+                            true
+                        }
+                        if (saved && categorySelected) {
+                            com.yang.jizhang.util.CategoryLearner.learn(context, note, category, income)
                         }
                         runCatching { com.yang.jizhang.widget.WidgetSync.refresh(context) }
                         com.yang.jizhang.util.BudgetAlertHelper.checkAsync(context)
@@ -575,24 +581,13 @@ internal fun forceReconnect(context: Context) {
     if (!ListenerHealth.forceReconnect(context)) ListenerHealth.requestRebind(context, force = true)
 }
 
-/** 供状态横幅共用：跳系统通知使用权设置 */
-internal fun openListenerSettings(context: Context) {
-    try {
-        context.startActivity(
-            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    } catch (e: Exception) {
-        context.startActivity(
-            Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        )
-    }
-}
+// ── 底部导航（Voyager 复刻 1999 实机章节底栏：官方线框图标 + 烧赭橙聚焦与短亮下划线） ──
 
-// ── 底部导航（Expenso 胶囊高亮同款） ──
-
-private data class JzTabItem(val label: String, val icon: ImageVector)
+private data class JzTabItem(
+    val label: String,
+    val icon: ImageVector,
+    @androidx.annotation.DrawableRes val r99IconRes: Int? = null,
+)
 
 @Composable
 private fun JzBottomBar(
@@ -604,18 +599,21 @@ private fun JzBottomBar(
     val language = LocalVoyagerLanguage.current
     val items = remember(language) {
         listOf(
-            JzTabItem(language("账本", "Ledger"), Icons.Outlined.Home),
-            JzTabItem(language("明细", "Transactions"), Icons.AutoMirrored.Outlined.ReceiptLong),
-            JzTabItem(language("统计", "Insights"), Icons.Outlined.PieChart),
-            JzTabItem(language("设置", "Settings"), Icons.Outlined.Settings),
+            JzTabItem(language("账本", "Ledger"), Icons.Outlined.Home, com.yang.jizhang.R.drawable.r99_nav_story),
+            JzTabItem(language("明细", "Transactions"), Icons.AutoMirrored.Outlined.ReceiptLong, com.yang.jizhang.R.drawable.r99_nav_resource),
+            JzTabItem(language("统计", "Insights"), Icons.Outlined.PieChart, com.yang.jizhang.R.drawable.r99_nav_insight),
+            JzTabItem(language("设置", "Settings"), Icons.Outlined.Settings, null),
         )
     }
     val scheme = MaterialTheme.colorScheme
-    val floating = style.navInset > 0
+    val dark = LocalJzDark.current
+    val voyager = style == JzStyle.VOYAGER
+    val floating = !voyager && style.navInset > 0
     val blur = !LocalPowerSaving.current && style.blurRadius > 0
     val fontScale = LocalDensity.current.fontScale
     val navHeight = style.navHeight.dp + (fontScale - 1f).coerceAtLeast(0f).times(22).dp
     val shape = when {
+        voyager -> RoundedCornerShape(0.dp)
         floating -> RoundedCornerShape(style.navRadius.dp)
         else -> RoundedCornerShape(topStart = style.navRadius.dp, topEnd = style.navRadius.dp)
     }
@@ -623,10 +621,18 @@ private fun JzBottomBar(
         Modifier.navigationBarsPadding().padding(horizontal = style.navInset.dp, vertical = 8.dp)
     } else Modifier
     Surface(
-        color = if (blur) scheme.surface.copy(alpha = 0.78f) else scheme.surface,
+        color = when {
+            voyager && dark -> androidx.compose.ui.graphics.Color(0xFF141312)
+            voyager -> androidx.compose.ui.graphics.Color(0xFFEDE7DA)
+            blur -> scheme.surface.copy(alpha = 0.78f)
+            else -> scheme.surface
+        },
         shape = shape,
-        border = if (floating || style.usesFlatBalance)
-            BorderStroke(1.dp, scheme.outlineVariant) else null,
+        border = when {
+            voyager -> null
+            floating || style.usesFlatBalance -> BorderStroke(1.dp, scheme.outlineVariant)
+            else -> null
+        },
         shadowElevation = if (floating) 5.dp else 0.dp,
         modifier = Modifier.fillMaxWidth().then(frame),
     ) {
@@ -638,17 +644,26 @@ private fun JzBottomBar(
                 blurRadius = style.blurRadius.dp,
             ),
         ) else Modifier
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .then(effect)
-                .then(if (floating) Modifier else Modifier.navigationBarsPadding())
-                .height(navHeight)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEachIndexed { i, item ->
-                JzTabCell(item, style, selected == i) { onSelect(i) }
+        Column(Modifier.fillMaxWidth().then(effect)) {
+            if (voyager) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(if (dark) R99Brass.copy(alpha = 0.24f) else scheme.outlineVariant.copy(alpha = 0.55f)),
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (floating) Modifier else Modifier.navigationBarsPadding())
+                    .height(navHeight)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { i, item ->
+                    JzTabCell(item, style, selected == i) { onSelect(i) }
+                }
             }
         }
     }
@@ -656,10 +671,17 @@ private fun JzBottomBar(
 
 @Composable
 private fun RowScope.JzTabCell(item: JzTabItem, style: JzStyle, selected: Boolean, onClick: () -> Unit) {
-    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val voyager = style == JzStyle.VOYAGER
+    val dark = LocalJzDark.current
+    val signal = if (dark) androidx.compose.ui.graphics.Color(0xFFDF733F) else voyagerSignalColor()
+    val tint = when {
+        voyager && selected -> signal
+        voyager -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    // 选中弹簧弹跳（v3.13.0）
-    val scale = if (LocalPowerSaving.current || style == JzStyle.VOYAGER) 1f else androidx.compose.animation.core.animateFloatAsState(
+    val scale = if (LocalPowerSaving.current || voyager) 1f else androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (selected) 1.12f else 1f,
         animationSpec = androidx.compose.animation.core.spring(
             dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
@@ -667,7 +689,7 @@ private fun RowScope.JzTabCell(item: JzTabItem, style: JzStyle, selected: Boolea
         ),
         label = "tabScale",
     ).value
-    Column(
+    Box(
         Modifier
             .weight(1f)
             .fillMaxHeight()
@@ -675,48 +697,63 @@ private fun RowScope.JzTabCell(item: JzTabItem, style: JzStyle, selected: Boolea
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                 onClick()
             },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.Center,
     ) {
-        if (style.indicator == TabIndicator.VOYAGER) {
-            Box(
-                Modifier.size(6.dp).graphicsLayer { rotationZ = 45f }
-                    .background(if (selected) tint else androidx.compose.ui.graphics.Color.Transparent),
-            )
-        }
-        Box(
-            Modifier
-                .size(width = 52.dp, height = 28.dp)
-                .then(
-                    if (selected && style.indicator == TabIndicator.PILL) Modifier.background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                        CircleShape,
-                    ) else Modifier
-                ),
-            contentAlignment = Alignment.Center,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                item.icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier
-                    .size(22.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    },
+            Box(
+                Modifier
+                    .size(width = 52.dp, height = 26.dp)
+                    .then(
+                        if (selected && style.indicator == TabIndicator.PILL) Modifier.background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            CircleShape,
+                        ) else Modifier
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (voyager && item.r99IconRes != null) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(item.r99IconRes),
+                        contentDescription = null,
+                        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint),
+                        modifier = Modifier.size(22.dp),
+                    )
+                } else {
+                    Icon(
+                        item.icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            },
+                    )
+                }
+            }
+            Text(
+                item.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                letterSpacing = if (voyager) 0.5.sp else 0.sp,
+                color = if (selected && !voyager) MaterialTheme.colorScheme.onSurface else tint,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             )
-        }
-        Text(
-            item.label,
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 11.sp,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else tint,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
-        if (style.indicator == TabIndicator.UNDERLINE) {
-            Box(Modifier.padding(top = 3.dp).size(24.dp, 2.dp)
-                .background(if (selected) tint else androidx.compose.ui.graphics.Color.Transparent))
+            if (voyager) {
+                Box(
+                    Modifier
+                        .padding(top = 3.dp)
+                        .size(width = 20.dp, height = 2.dp)
+                        .background(if (selected) signal else androidx.compose.ui.graphics.Color.Transparent),
+                )
+            } else if (style.indicator == TabIndicator.UNDERLINE) {
+                Box(Modifier.padding(top = 3.dp).size(24.dp, 2.dp)
+                    .background(if (selected) tint else androidx.compose.ui.graphics.Color.Transparent))
+            }
         }
     }
 }

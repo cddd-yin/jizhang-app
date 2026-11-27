@@ -1,6 +1,8 @@
 package com.yang.jizhang.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yang.jizhang.data.TxEntity
+import com.yang.jizhang.util.CategoryStore
 import java.text.SimpleDateFormat
 import java.util.Calendar
 
@@ -66,11 +70,13 @@ fun RecordsTab(
     onItemClick: (TxEntity) -> Unit,
     onArchive: (TxEntity) -> Unit,
 ) {
+    val context = LocalContext.current
     val language = LocalVoyagerLanguage.current
     val voyager = LocalJzStyle.current == JzStyle.VOYAGER
     val showOverview = voyager && WindowInsets.ime.getBottom(LocalDensity.current) == 0
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var categoryFilter by rememberSaveable { mutableStateOf("") }
+    val allCategories = remember(txs) { CategoryStore.all(context) }
     val filtered = remember(txs, searchQuery, categoryFilter, language) {
         val q = searchQuery.trim()
         txs.filter { tx ->
@@ -90,12 +96,26 @@ fun RecordsTab(
         // 键盘弹出时列表收缩到可见区（v3.5.0）
         Modifier.fillMaxSize().statusBarsPadding().imePadding(),
     ) {
-        // 顶部：大标题 + 月份切换 + 搜索
+        // 顶部：大标题 + 远旅小提琴实绘陈列 + 月份切换 + 搜索
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             val title = language("账单", "Transactions")
-            if (voyager) VoyagerPageHeading(title) else PageTitle(title)
-            Spacer(Modifier.height(12.dp))
+            if (voyager) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PageTitle(title, Modifier.weight(1f).semantics { heading() })
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(com.yang.jizhang.R.drawable.r99_voyager_violin),
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier.height(34.dp),
+                    )
+                }
+            } else PageTitle(title)
+            Spacer(Modifier.height(10.dp))
             val previousMonth = { if (month == 1) onMonthChange(year - 1, 12) else onMonthChange(year, month - 1) }
             val nextMonth = { if (month == 12) onMonthChange(year + 1, 1) else onMonthChange(year, month + 1) }
             if (showOverview) {
@@ -103,6 +123,7 @@ fun RecordsTab(
                     period = language.month(year, month),
                     expense = expenseTotal,
                     income = incomeTotal,
+                    count = filtered.size,
                     onPrevious = previousMonth,
                     onNext = nextMonth,
                 )
@@ -123,29 +144,34 @@ fun RecordsTab(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(8.dp))
-            // 分类筛选（v3.2）：横向 chips，与搜索叠加过滤
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.height(10.dp))
+            // 分类筛选（支持自定义分类）：横向筛选条，与搜索叠加过滤
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(if (voyager) 14.dp else 6.dp)) {
                 item {
                     FilterChip(language("全部", "All"), categoryFilter.isEmpty()) { categoryFilter = "" }
                 }
-                items(com.yang.jizhang.CategoryRules.ALL_CATEGORIES.size) { i ->
-                    val cat = com.yang.jizhang.CategoryRules.ALL_CATEGORIES[i]
+                items(allCategories.size) { i ->
+                    val cat = allCategories[i]
                     FilterChip(language.category(cat), categoryFilter == cat) {
                         categoryFilter = if (categoryFilter == cat) "" else cat
                     }
                 }
+            }
+            if (voyager) {
+                HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outline)
             }
             Spacer(Modifier.height(2.dp))
         }
 
         // 分组列表
         val groups = remember(filtered, language) { groupByDay(filtered, language) }
+        val timeFmt = remember(language) { SimpleDateFormat("HH:mm", language.locale) }
         val powerSaving = LocalPowerSaving.current
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 16.dp, end = 16.dp,
+                start = if (voyager) 20.dp else 16.dp,
+                end = if (voyager) 20.dp else 16.dp,
                 top = 4.dp,
                 bottom = contentPad.calculateBottomPadding() + 96.dp,
             ),
@@ -154,7 +180,8 @@ fun RecordsTab(
                 item(key = "empty") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.large,
+                        shape = cardShape(),
+                        border = cardBorder(),
                         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     ) {
                         if (searchQuery.isBlank() && categoryFilter.isBlank()) {
@@ -203,22 +230,45 @@ fun RecordsTab(
                     }
                 }
                 item(key = "card_${g.key}") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .shadow(if (voyager) 0.dp else 3.dp, MaterialTheme.shapes.large)
-                            .then(if (powerSaving) Modifier else Modifier.animateItem()),
-                    ) {
-                        Column {
+                    if (voyager) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .then(if (powerSaving) Modifier else Modifier.animateItem()),
+                        ) {
                             g.items.forEachIndexed { i, tx ->
-                                TxRow(
+                                val tStr = timeFmt.format(tx.time)
+                                val meta = if (tx.source == "手动") tStr else "$tStr · ${language.sourceLabel(tx.source)}"
+                                Reverse99PaperSlipRow(
+                                    index = i,
                                     tx = tx,
-                                    showDivider = i < g.items.lastIndex,
+                                    metaLabel = meta,
                                     onClick = { onItemClick(tx) },
                                     onArchive = { onArchive(tx) },
                                 )
+                            }
+                        }
+                    } else {
+                        val shape = cardShape()
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = shape,
+                            border = cardBorder(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .shadow(cardElevation(), shape)
+                                .then(if (powerSaving) Modifier else Modifier.animateItem()),
+                        ) {
+                            Column {
+                                g.items.forEachIndexed { i, tx ->
+                                    TxRow(
+                                        tx = tx,
+                                        showDivider = i < g.items.lastIndex,
+                                        onClick = { onItemClick(tx) },
+                                        onArchive = { onArchive(tx) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -228,39 +278,59 @@ fun RecordsTab(
     }
 }
 
+/** 极简无框月度概览：直接浮在暖炭底上，遵循 1999 官方减法留白 */
 @Composable
 private fun VoyagerMonthOverview(
     period: String,
     expense: Long,
     income: Long,
+    count: Int,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val language = LocalVoyagerLanguage.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small,
-        color = scheme.surface,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             MonthSwitcher(period, onPrevious, onNext)
-            Spacer(Modifier.height(7.dp))
-            HorizontalDivider(color = scheme.outlineVariant)
-            Spacer(Modifier.height(7.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                VoyagerMonthAmount(language("支出", "Expenses"), expense, Modifier.weight(1f))
-                VoyagerMonthAmount(language("收入", "Income"), income, Modifier.weight(1f))
-            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                language("共 $count 笔", "$count items"),
+                fontSize = 11.sp,
+                letterSpacing = 0.6.sp,
+                color = scheme.onSurfaceVariant,
+            )
         }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            VoyagerMonthAmount(language("支出", "Expenses"), expense, Modifier.weight(1f))
+            VoyagerMonthAmount(language("收入", "Income"), income, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.6.dp, color = scheme.outline)
     }
 }
 
 @Composable
 private fun VoyagerMonthAmount(label: String, amount: Long, modifier: Modifier) {
     Column(modifier) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(fmtCents(amount), fontSize = 20.sp, fontFamily = MaterialTheme.typography.displayMedium.fontFamily)
+        Text(label, fontSize = 11.sp, letterSpacing = 0.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            fmtCents(amount),
+            style = MaterialTheme.typography.displaySmall,
+            fontSize = 20.sp,
+            fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
     }
 }
 
@@ -270,31 +340,37 @@ private fun VoyagerDayHeading(group: DayGroup) {
     val language = LocalVoyagerLanguage.current
     Column(
         Modifier.fillMaxWidth().background(scheme.background)
-            .padding(start = 5.dp, end = 5.dp, top = 12.dp, bottom = 7.dp),
+            .padding(top = 14.dp, bottom = 6.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 group.label,
-                fontSize = 16.sp,
+                fontSize = 14.sp,
                 fontFamily = MaterialTheme.typography.titleLarge.fontFamily,
                 color = scheme.onBackground,
                 modifier = Modifier.weight(1f).semantics { heading() },
             )
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (group.expense > 0) {
-                    Text(language("支 ${fmtCents(group.expense)}", "Out ${fmtCents(group.expense)}"),
-                        fontSize = 12.sp, textAlign = TextAlign.End,
-                        color = scheme.onSurfaceVariant)
+                    Text(
+                        language("支 ${fmtCents(group.expense)}", "Out ${fmtCents(group.expense)}"),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.End,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
                 if (group.income > 0) {
-                    Text(language("收 ${fmtCents(group.income)}", "In ${fmtCents(group.income)}"),
-                        fontSize = 12.sp, textAlign = TextAlign.End,
-                        color = incomeColor())
+                    Text(
+                        language("收 ${fmtCents(group.income)}", "In ${fmtCents(group.income)}"),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.End,
+                        color = incomeColor(),
+                    )
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color = scheme.outlineVariant)
+        Spacer(Modifier.height(5.dp))
+        HorizontalDivider(thickness = 0.5.dp, color = scheme.outline)
     }
 }
 
@@ -324,24 +400,50 @@ private fun dayKey(millis: Long): Int {
 @Composable
 private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    Text(
-        label,
-        fontSize = 12.sp,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(if (LocalJzStyle.current == JzStyle.VOYAGER) MaterialTheme.shapes.extraSmall else RoundedCornerShape(50))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    if (voyager) {
+        val signal = voyagerSignalColor()
+        Column(
+            modifier = Modifier
+                .clickable {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(top = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
-            .clickable {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-    )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier
+                    .width(if (selected) 20.dp else 0.dp)
+                    .height(2.dp)
+                    .background(signal),
+            )
+        }
+    } else {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                .clickable {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
 }
 
 @Composable
@@ -351,9 +453,11 @@ private fun SearchField(
     modifier: Modifier = Modifier,
 ) {
     val language = LocalVoyagerLanguage.current
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.medium,
+        color = if (voyager) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+        shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.medium,
+        border = if (voyager) BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = modifier,
     ) {
         Row(

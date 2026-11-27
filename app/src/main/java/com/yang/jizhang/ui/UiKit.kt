@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -165,29 +166,47 @@ fun categoryHue(category: String): Color {
     }
 }
 
-/** 彩色分类圆徽：色相底 + emoji 图标（Expenso 标志性元素） */
+/** 彩色分类徽标：Voyager 下使用真实《重返未来：1999》官方彩绘道具图标，告别冰冷线框 */
 @Composable
 fun CategoryCircle(category: String, size: Dp = 42.dp, modifier: Modifier = Modifier) {
     val language = LocalVoyagerLanguage.current
     val dark = LocalJzDark.current
-    val hue = categoryHue(category)
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val hue = if (voyager) MaterialTheme.colorScheme.onSurfaceVariant else categoryHue(category)
+    val shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.medium
     Box(
         modifier
             .size(size)
-            .clip(MaterialTheme.shapes.medium)
-            .background(hue.copy(alpha = if (dark) 0.20f else 0.14f)),
+            .clip(shape)
+            .background(
+                if (voyager) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                else hue.copy(alpha = if (dark) 0.20f else 0.14f),
+            )
+            .then(
+                if (voyager) Modifier.border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), shape)
+                else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.compose.material3.Icon(
-            categoryIcon(category),
-            contentDescription = language.category(category),
-            tint = hue,
-            modifier = Modifier.size(size * 0.46f),
-        )
+        if (voyager) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(r99CategoryDrawable(category)),
+                contentDescription = language.category(category),
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = Modifier.size(size * 0.78f),
+            )
+        } else {
+            androidx.compose.material3.Icon(
+                categoryIcon(category),
+                contentDescription = language.category(category),
+                tint = hue,
+                modifier = Modifier.size(size * 0.46f),
+            )
+        }
     }
 }
 
-// ── 月份切换（Expenso 顶部分段胶囊同款） ──
+// ── 月份切换（Expenso 顶部分段胶囊同款；Voyager 下为 1999 裁纸标尺框） ──
 
 @Composable
 fun MonthSwitcher(
@@ -196,21 +215,24 @@ fun MonthSwitcher(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MaterialTheme.shapes.large,
+        shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.large,
+        border = if (voyager) androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = modifier,
     ) {
         Row(
-            Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SwitchChevron("‹", onPrev)
             Text(
                 title,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 10.dp),
             )
             SwitchChevron("›", onNext)
         }
@@ -286,12 +308,14 @@ fun TxRow(
     val limit = with(density) { actionWidth.toPx() }
     val fling = with(density) { 500.dp.toPx() }
     var revealed by remember { mutableFloatStateOf(0f) }
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val rowBg = if (voyager) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface
     Column {
         Box(Modifier.fillMaxWidth().clipToBounds()) {
             if (onArchive != null && revealed > 0f) {
                 Box(
                     Modifier.align(Alignment.CenterEnd).matchParentSize()
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(if (voyager) voyagerSignalColor() else MaterialTheme.colorScheme.primaryContainer),
                 )
                 Box(
                     Modifier.align(Alignment.CenterEnd).width(actionWidth).height(48.dp)
@@ -301,7 +325,12 @@ fun TxRow(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(language("归档", "Archive"), color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        language("归档", "Archive"),
+                        color = if (voyager) Color(0xFFFFF8EE) else MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
             val drag = if (onArchive != null) {
@@ -325,9 +354,9 @@ fun TxRow(
                 Modifier.fillMaxWidth()
                     .offset { IntOffset(-revealed.roundToInt(), 0) }
                     .then(drag)
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(rowBg)
                     .clickable { if (revealed > 0f) revealed = 0f else onClick() }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = if (voyager) 4.dp else 14.dp, vertical = if (voyager) 11.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TxRowContent(tx, subLabel ?: "${language.category(tx.category)} · ${language.sourceLabel(tx.source)}")
@@ -335,7 +364,7 @@ fun TxRow(
         }
         if (showDivider) {
             Box(
-                Modifier.padding(start = 68.dp).fillMaxWidth().height(0.5.dp)
+                Modifier.padding(start = if (voyager) 56.dp else 68.dp).fillMaxWidth().height(0.6.dp)
                     .background(MaterialTheme.colorScheme.outline),
             )
         }
@@ -397,13 +426,20 @@ fun EmptyState(title: String, hint: String, modifier: Modifier = Modifier) {
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     if (LocalJzStyle.current == JzStyle.VOYAGER) {
         Row(
-            modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text, style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface)
-            HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outline)
+            Text(
+                text,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(Modifier.weight(1f), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
         }
         return
     }
@@ -447,11 +483,13 @@ fun AnimatedAmountText(
         animated.value
     }
     Text(
-        if (shown < 0) "-${fmtCents(shown)}" else fmtCents(shown),
-        fontSize = fontSize,
-        fontWeight = fontWeight,
-        fontFamily = fontFamily ?: MaterialTheme.typography.displayMedium.fontFamily,
-        letterSpacing = letterSpacing,
+        if (shown < 0) "−${fmtCents(shown)}" else fmtCents(shown),
+        style = MaterialTheme.typography.displayLarge.copy(
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            fontFamily = fontFamily ?: MaterialTheme.typography.displayMedium.fontFamily,
+            letterSpacing = letterSpacing,
+        ),
         color = color,
         modifier = modifier,
     )
@@ -473,6 +511,9 @@ fun ExpenseCalendar(
     val language = LocalVoyagerLanguage.current
     val accent = MaterialTheme.colorScheme.primary
     val faint = MaterialTheme.colorScheme.surfaceVariant
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val signal = voyagerSignalColor()
+    val cellShape = if (voyager) Reverse99CutShape else CircleShape
     val daySpend = remember(txs, year, month1) {
         val cal = Calendar.getInstance()
         txs.asSequence()
@@ -481,15 +522,16 @@ fun ExpenseCalendar(
                 cal.timeInMillis = tx.time
                 cal.get(Calendar.DAY_OF_MONTH)
             }
-            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } to list.size }
     }
     val weeks = remember(year, month1) { buildCalendarGrid(year, month1) }
-    val maxSpend = remember(daySpend) { (daySpend.values.maxOrNull() ?: 0L).coerceAtLeast(1L) }
+    val maxSpend = remember(daySpend) { (daySpend.values.maxOfOrNull { it.first } ?: 0L).coerceAtLeast(1L) }
     val today = remember { Calendar.getInstance() }
     val isCurrentMonth = today.get(Calendar.YEAR) == year && today.get(Calendar.MONTH) + 1 == month1
     val todayDay = today.get(Calendar.DAY_OF_MONTH)
+    var selectedDay by remember(year, month1) { mutableStateOf<Int?>(null) }
 
-    // GitHub 五档色阶（无支出 → 主题色四档渐深）
+    // 五档色阶（无支出 → 主题色四档渐深）
     fun levelColor(spend: Long?): androidx.compose.ui.graphics.Color = when {
         spend == null || spend <= 0 -> faint.copy(alpha = 0.45f)
         spend <= maxSpend / 4 -> accent.copy(alpha = 0.30f)
@@ -512,31 +554,66 @@ fun ExpenseCalendar(
             weeks.forEach { week ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     week.forEach { day ->
-                        val spend = daySpend[day] ?: 0L
+                        val spend = daySpend[day]?.first ?: 0L
                         val color = if (day == null) Color.Transparent else levelColor(spend)
                         val onColor = if (spend > 0L) readableOn(color.compositeOver(MaterialTheme.colorScheme.surface))
                             else MaterialTheme.colorScheme.onSurface
+                        val isSelected = day != null && day == selectedDay
+                        val isToday = day != null && isCurrentMonth && day == todayDay
                         Box(
-                            Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(color)
-                                .then(if (day != null && isCurrentMonth && day == todayDay) {
-                                    Modifier.border(1.5.dp, accent, CircleShape)
-                                } else Modifier),
+                            Modifier.weight(1f).aspectRatio(1f).clip(cellShape).background(color)
+                                .then(
+                                    when {
+                                        isSelected -> Modifier.border(2.dp, if (voyager) signal else MaterialTheme.colorScheme.onSurface, cellShape)
+                                        isToday -> Modifier.border(1.5.dp, if (voyager) signal else accent, cellShape)
+                                        else -> Modifier
+                                    }
+                                )
+                                .then(
+                                    if (day != null) Modifier.clickable {
+                                        selectedDay = if (selectedDay == day) null else day
+                                    } else Modifier
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (day != null) {
-                                Text(day.toString(), color = onColor, fontSize = 11.sp, maxLines = 1)
+                                Text(
+                                    day.toString(),
+                                    color = onColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
                 }
             }
         }
-        // 支出色阶图例
+        // 选中日支出摘要 + 支出色阶图例
         Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.End,
+            Modifier.fillMaxWidth().padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val detailText = selectedDay?.let { d ->
+                val info = daySpend[d]
+                if (info != null && info.first > 0L) {
+                    language("${month1}月${d}日 · 支出 ${fmtCents(info.first)}（${info.second} 笔）",
+                        "$month1/$d · ${fmtCents(info.first)} (${info.second})")
+                } else {
+                    language("${month1}月${d}日 · 无支出", "$month1/$d · No expenses")
+                }
+            } ?: language("点按日期查看当日支出", "Tap a day to inspect")
+            Text(
+                detailText,
+                fontSize = 11.sp,
+                fontWeight = if (selectedDay != null) FontWeight.Medium else FontWeight.Normal,
+                color = if (selectedDay != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
             Text(language("少", "Less"), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(4.dp))
             listOf(0.45f, 0.30f, 0.55f, 0.80f, 1f).forEachIndexed { i, a ->
@@ -544,7 +621,7 @@ fun ExpenseCalendar(
                     Modifier
                         .padding(horizontal = 1.5.dp)
                         .size(9.dp)
-                        .clip(CircleShape)
+                        .clip(cellShape)
                         .background(
                             if (i == 0) faint.copy(alpha = 0.45f)
                             else accent.copy(alpha = a)
@@ -601,6 +678,7 @@ internal fun ExpenseTrend(
             color = scheme.onSurface,
         )
         Spacer(Modifier.height(10.dp))
+        val signal = voyagerSignalColor()
         if (asLine) {
             val line = scheme.primary
             val grid = scheme.outlineVariant
@@ -633,23 +711,28 @@ internal fun ExpenseTrend(
                     drawLine(line, left, right, 2.dp.toPx())
                 }
                 points.forEachIndexed { index, point ->
-                    drawCircle(line, (if (index == selectedIndex) 5.dp else 3.dp).toPx(), point)
+                    val isSel = index == selectedIndex
+                    drawCircle(if (isSel && archive) signal else line, (if (isSel) 4.5.dp else 2.5.dp).toPx(), point)
                 }
             }
         }
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             periods.forEachIndexed { index, (label, cents) ->
                 val selected = index == selectedIndex
+                val activeBg = if (archive) {
+                    signal.copy(alpha = if (LocalJzDark.current) 0.16f else 0.10f)
+                } else scheme.primaryContainer
                 Column(
-                    Modifier.weight(1f).clip(MaterialTheme.shapes.small)
-                        .background(if (selected) scheme.primaryContainer else Color.Transparent)
+                    Modifier.weight(1f).clip(if (archive) Reverse99CutShape else MaterialTheme.shapes.small)
+                        .background(if (selected) activeBg else Color.Transparent)
                         .selectable(selected = selected, role = Role.RadioButton) { onSelect(index) }
                         .padding(horizontal = 3.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         label,
-                        color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        color = if (selected) (if (archive) signal else scheme.onPrimaryContainer) else scheme.onSurfaceVariant,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         fontSize = 11.sp,
                         maxLines = 1,
                     )
@@ -659,8 +742,8 @@ internal fun ExpenseTrend(
                             Modifier.fillMaxWidth(0.56f)
                                 .height(if (cents > 0L) (84 * fraction).coerceAtLeast(4f).dp else 2.dp)
                                 .background(
-                                    scheme.primary.copy(alpha = if (selected) 1f else 0.42f),
-                                    if (archive) RoundedCornerShape(3.dp) else CircleShape,
+                                    if (selected && archive) signal else scheme.primary.copy(alpha = if (selected) 1f else 0.42f),
+                                    if (archive) Reverse99CutShape else CircleShape,
                                 ),
                         )
                     }

@@ -1,11 +1,10 @@
 package com.yang.jizhang.ui
 
 
-import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -75,22 +74,23 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yang.jizhang.engine.BillImporter
+import com.yang.jizhang.engine.WalletNotificationDiagnostics
 import com.yang.jizhang.engine.keepalive.ListenerHealth
 import com.yang.jizhang.engine.payment.ScreenPaymentMonitor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * 设置页：自动记账状态与四项权限引导（原权限引导页收编为常驻 Tab）+ 数据导入导出 + 关于。
+ * 设置页：自动记账状态、权限引导、数据导入导出与应用信息。
  */
 @Composable
 internal fun SettingsTab(
@@ -128,10 +128,6 @@ internal fun SettingsTab(
     val screenConnected by ScreenPaymentMonitor.connected.collectAsStateWithLifecycle()
     var postNotificationsGranted by remember { mutableStateOf(isPostNotificationsGranted(context)) }
     var batteryIgnored by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted -> postNotificationsGranted = granted }
 
     // 从系统设置返回时刷新权限状态
     DisposableEffect(lifecycleOwner) {
@@ -203,10 +199,12 @@ internal fun SettingsTab(
             .fillMaxSize()
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            // 底栏 + FAB 避让（v3.5.0 修复：此前末尾条目被底部导航遮挡）
-            .padding(bottom = contentPad.calculateBottomPadding() + 96.dp),
+            .padding(bottom = contentPad.calculateBottomPadding() + 28.dp),
     ) {
-        PageTitle(language("设置", "Settings"), Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            val title = language("设置", "Settings")
+            if (themeStyle == JzStyle.VOYAGER) VoyagerPageHeading(title) else PageTitle(title)
+        }
 
         SettingsHeader(language("支付结果页识别", "Payment screen detection"))
         SettingsCard {
@@ -214,10 +212,13 @@ internal fun SettingsTab(
             val canToggle = accessibilityGranted || screenEnabled
             GuideItem(
                 icon = Icons.Outlined.AccessibilityNew,
-                title = language("系统无障碍权限", "Accessibility permission"),
-                description = language("在系统设置中开启 Voyager · 支付结果页识别", "Enable Voyager payment screen detection in Android settings"),
+                title = language("无障碍服务", "Accessibility service"),
+                description = language(
+                    "打开系统无障碍，选择「Voyager · 支付结果页识别」",
+                    "In Android Accessibility, select Voyager payment screen detection",
+                ),
                 granted = accessibilityGranted,
-            ) { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            ) { openAccessibilitySettings(context) }
             CardDivider()
             Row(
                 Modifier.fillMaxWidth().toggleable(
@@ -248,12 +249,9 @@ internal fun SettingsTab(
             }
         }
 
-        // ── 自动记账状态 ──
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = MaterialTheme.shapes.large,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
+        // ── 权限引导与通知记账状态 ──
+        SettingsHeader(language("通知与后台设置", "Notifications and background settings"))
+        SettingsCard {
             Row(
                 Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -276,49 +274,76 @@ internal fun SettingsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-
-        // ── 权限引导 ──
-        SettingsHeader(language("通知记账权限", "Notification tracking permissions"))
-        SettingsCard {
+            CardDivider()
             GuideItem(
                 icon = Icons.Outlined.NotificationsActive,
-                title = language("通知使用权", "Notification access"),
-                description = language("读取微信 / 支付宝 / QQ 支付通知，自动识别金额并记账", "Read WeChat, Alipay and QQ payment notifications to record transactions"),
+                title = language("读取通知（通知使用权）", "Read notifications"),
+                description = language(
+                    "打开系统的 Voyager 通知使用权页面，允许读取支付和钱包通知",
+                    "Open Android notification access for Voyager to read payment and wallet notifications",
+                ),
                 granted = listenerEnabled,
             ) { openListenerSettings(context) }
             CardDivider()
             GuideItem(
                 icon = Icons.Outlined.Notifications,
-                title = language("发送通知（推荐）", "Show notifications (recommended)"),
-                description = language("显示「已记一笔」和待确认提醒（Android 13+ 需授权）", "Show recorded transactions and review reminders"),
+                title = language("发送提醒（应用通知）", "Send reminders"),
+                description = language(
+                    "打开「应用信息 → 通知」，管理「已记一笔」和待确认提醒",
+                    "Open App info → Notifications to manage recording and review reminders",
+                ),
                 granted = postNotificationsGranted,
-            ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
+            ) { openAppNotifications(context) }
             CardDivider()
             Text(
-                language("支付监听由系统在后台运行，连接状态在本页查看。", "The system listens for payments in the background. Check its status here."),
+                language(
+                    "通知使用权和无障碍服务分别在系统专用页面授权。「应用信息 → 权限」可能显示未请求任何权限。",
+                    "Android manages notification access and accessibility on dedicated pages. App info → Permissions may show no requests.",
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
             CardDivider()
-            GuideItem(
+            ActionItem(
                 icon = Icons.Outlined.PowerSettingsNew,
                 title = language("自启动", "Auto-start"),
-                description = language("允许后台自启动，防止支付监听被杀（国产机建议开启）", "Let the app start in the background to keep tracking payments"),
-                granted = false,
+                description = language("打开手机的自启动设置", "Open your phone’s auto-start settings"),
             ) { openAutoStartSettings(context) }
             CardDivider()
             GuideItem(
                 icon = Icons.Outlined.BatteryChargingFull,
                 title = language("忽略电池优化", "Battery optimization"),
-                description = language("关闭电池优化，防止监听服务在后台被系统回收", "Exclude the app from battery optimization to keep tracking payments"),
+                description = language("查看系统对 Voyager 的后台电池限制", "Check Android’s battery restrictions for Voyager"),
                 granted = batteryIgnored,
             ) { openBatteryOptimization(context) }
+            CardDivider()
+            ActionItem(
+                icon = Icons.Outlined.Info,
+                title = language("系统应用信息", "System app info"),
+                description = language("查看系统中的 Voyager 应用信息", "View Voyager in Android settings"),
+            ) { openAppDetails(context) }
+        }
+
+        SettingsHeader(language("vivo 钱包通知", "vivo Wallet notifications"))
+        SettingsCard {
+            val walletEvents by remember(context) {
+                WalletNotificationDiagnostics.observe(context.applicationContext)
+            }.collectAsStateWithLifecycle(initialValue = emptyList())
+            val timeFormat = remember { java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.ROOT) }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                if (walletEvents.isEmpty()) {
+                    Text(language("尚未收到 vivo 钱包通知", "No vivo Wallet notifications received"))
+                }
+                walletEvents.forEach { event ->
+                    val time = timeFormat.format(java.util.Date(event.time))
+                    val kind = if (event.billHint) language("记账提示", "Bill notification") else language("其他通知", "Other notification")
+                    val amount = if (event.amount) language("有金额", "Amount detected") else language("无金额", "No amount detected")
+                    val direction = if (event.direction) language("有收支方向", "Direction detected") else language("无收支方向", "No direction detected")
+                    val recovery = if (event.recovered) language(" · 重连补收", " · Recovered") else ""
+                    Text("$time · $kind · $amount · $direction$recovery", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
 
         // ── 外观（v3.7.0）──
@@ -501,6 +526,7 @@ internal fun SettingsTab(
             }
             CardDivider()
             ActionItem(Icons.Outlined.Archive, language("归档账单", "Archived transactions"), language("查看、恢复或彻底删除已归档账单", "View, restore or permanently delete archived transactions"), onOpenArchive)
+            CardDivider()
             ActionItem(Icons.Outlined.Download, language("导出账单 CSV", "Export CSV"), language("导出本月或全部账单，可分享、可再导入", "Share or reimport transactions from this month or all time")) {
                 onExport()
             }
@@ -560,7 +586,7 @@ internal fun SettingsTab(
                     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
                         .getOrDefault("")
                 }
-                Text(language("记账 v$versionName", "Ledger v$versionName"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text("Voyager v$versionName", fontSize = 15.sp, modifier = Modifier.weight(1f))
             }
             CardDivider()
             Row(
@@ -826,7 +852,8 @@ private fun SettingsHeader(text: String) {
 private fun SettingsCard(content: @Composable () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large,
+        shape = cardShape(),
+        border = cardBorder(),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
         Column { content() }
@@ -898,12 +925,32 @@ private fun ActionItem(
     }
 }
 
-// ── 权限检测与跳转（自 v2.2 权限引导页移植，逻辑不变） ──
+// ── 系统权限与设置 ──
 
-internal fun isPostNotificationsGranted(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
+internal fun isPostNotificationsGranted(context: Context): Boolean =
+    NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+internal fun openListenerSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val detail = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+            ListenerHealth.componentOf(context).flattenToString(),
+        )
+        if (tryOpenSettings(context, detail)) return
+    }
+    if (!tryOpenSettings(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))) {
+        openAppDetails(context)
+    }
+}
+
+private fun openAppNotifications(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    if (!tryOpenSettings(context, intent)) openAppDetails(context)
+}
+
+private fun openAccessibilitySettings(context: Context) {
+    if (!tryOpenSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))) openAppDetails(context)
 }
 
 private fun isBatteryOptimizationIgnored(context: Context): Boolean {
@@ -963,16 +1010,16 @@ private fun openBatteryOptimization(context: Context) {
 }
 
 private fun openAppDetails(context: Context) {
-    try {
-        context.startActivity(
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", context.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    } catch (e: Exception) {
-        context.startActivity(
-            Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        )
-    }
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+    if (!tryOpenSettings(context, intent)) tryOpenSettings(context, Intent(Settings.ACTION_SETTINGS))
 }
+
+private fun tryOpenSettings(context: Context, intent: Intent): Boolean =
+    try {
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }

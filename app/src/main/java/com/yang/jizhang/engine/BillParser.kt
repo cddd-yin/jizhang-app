@@ -1,14 +1,15 @@
 package com.yang.jizhang.engine
 
-import android.util.Log
+import com.yang.jizhang.CategoryRules
+import com.yang.jizhang.data.Source
+import java.text.Normalizer
 
 /**
  * v4.0.0 引擎重写：支付通知解析管线（替代旧 NotificationParser 的 148 条散正则大杂烩）。
  *
  * 架构：通知 → 噪声过滤 → 渠道规格（ChannelSpec）逐个认领 → 规格内
  * 「方向规则 × 金额提取」成对匹配 → 置信度评分。
- * 置信度：符号金额（¥12.5/12.50元）0.95；带金额词的纯数字 0.75；裸数字 0.5。
- * needsReview = 置信度 < 0.7 或金额疑似被截断。
+ * 优先提取实付或实收金额，单位缺失或同级金额冲突时进入待确认。
  */
 object BillParser {
 
@@ -23,10 +24,11 @@ object BillParser {
         val fingerprint: String,
         val rawSnippet: String?,
         val classificationDetails: String = "",
+        val suggestedCategory: String? = null,
     )
 
     /** 一条金额线索 */
-    private data class AmountHit(val cents: Long, val clear: Boolean, val span: IntRange)
+    private data class AmountHit(val cents: Long, val clear: Boolean, val ambiguous: Boolean = false)
 
     // ═══ 渠道定义（v4.0.1：方向判定改为收入词优先 + 冲突仲裁，见 detectDirection） ═══
     private class ChannelSpec(
@@ -95,12 +97,17 @@ object BillParser {
      * 仅支出命中→支出；都不命中→null。
      * 收入词先查：中文通知"退款/交易退款"常与"支付/交易"同现，先查收入词才不会判反。
      */
+    private val paymentRoleLabels = Regex(
+        """(?:收款二维码|收款码|(?:收款|付款|支付)(?:方|人|渠道|方式|账户|账号|银行卡|银行))""",
+    )
+
     private fun detectDirection(spec: ChannelSpec, text: String): Boolean? {
-        val hasIncome = spec.incomeWords.any { text.contains(it) }
-        val hasExpense = spec.expenseWords.any { text.contains(it) }
+        val signal = paymentRoleLabels.replace(text, " ")
+        val hasIncome = spec.incomeWords.any(signal::contains) || "实收" in signal
+        val hasExpense = spec.expenseWords.any(signal::contains) || "实付" in signal || "实扣" in signal
         return when {
             hasIncome && hasExpense ->
-                if (text.contains("转账给") || text.contains("转账支付")) false else true
+                if ("转账给" in signal || "转账支付" in signal) false else true
             hasIncome -> true
             hasExpense -> false
             else -> null
@@ -127,11 +134,37 @@ object BillParser {
     /** 聚合通知前缀 [N条] 清理（v4.0.1 吸收同类项目，防误读条数为金额） */
     private val aggregatePrefix = Regex("""\[\s*\d+\s*条\s*]""")
 
-    private val symbolAmount = Regex("""[￥¥]\s*([\d,]+(?:\.\d{1,2})?)""")
-    private val yuanAmount = Regex("""([\d,]+(?:\.\d{1,2})?)\s*元""")
-    private val keywordAmount = Regex(
-        """(?:金额|实付|实收|交易|消费|支付|付款|收款|到账|退款)[:：]?\s*[￥¥]?\s*([\d,]+(?:\.\d{1,2})?)"""
+    private const val MONEY_NUMBER = """(?:[0-9]{1,3},[0-9]{3}|[0-9]{1,6})(?:\.[0-9]{1,2})?"""
+    private const val NUMBER_END = """(?![0-9.]|,[0-9.,])"""
+    private val labeledValue = """(¥\s*)?($MONEY_NUMBER)$NUMBER_END(?:\s*(元))?"""
+    private val symbolAmount = Regex("""(?<![−-])¥\s*($MONEY_NUMBER)$NUMBER_END""")
+    private val yuanAmount = Regex("""(?<![0-9.,¥−-])($MONEY_NUMBER)$NUMBER_END\s*元""")
+    private val paidAmount = amountAfter(
+        "实际支付金额", "实际支付", "实际付款金额", "实际付款", "实际扣款金额", "实际扣款",
+        "实付金额", "实付款", "实付", "实扣金额", "实扣",
     )
+    private val receivedAmount = amountAfter("实收金额", "实际收款金额", "实际到账金额", "实际到账", "到账实收", "实收")
+    private val settledExpense = amountAfter(
+        "支付金额", "付款金额", "扣款金额", "支付成功", "付款成功", "已支付", "已付款", "已扣款",
+    )
+    private val settledIncome = amountAfter(
+        "退款金额", "已退款", "退款成功", "到账金额", "已到账", "收款金额", "已收款", "入账金额",
+    )
+    private val auxiliaryAmount = amountAfter(
+        "原交易金额", "原支付金额", "原付款金额", "原扣款金额", "原金额", "原价", "订单原价", "应付金额",
+        "应付", "商品总价", "商品金额", "优惠金额", "优惠", "抵扣金额", "抵扣", "红包抵扣",
+        "账户余额", "可用余额", "余额", "预授权金额",
+    )
+    private val keywordAmount = amountAfter("交易金额", "金额", "交易", "消费", "支付", "付款", "收款", "到账", "退款")
+    internal const val VIVO_WALLET_PACKAGE = "com.vivo.wallet"
+    private val walletMarkers = listOf("钱包已为你自动记账", "单笔自动记账通知", "自动记账单")
+    private val walletAmount = Regex("""(支出|收入)\s*:?\s*$labeledValue""")
+    private val maxAmount = 1_000_000.toBigDecimal()
+
+    private fun amountAfter(vararg labels: String): Regex {
+        val names = labels.sortedByDescending(String::length).joinToString("|")
+        return Regex("""(?:$names)\s*:?\s*$labeledValue""")
+    }
 
     /**
      * 解析入口。
@@ -140,32 +173,33 @@ object BillParser {
      * @param text 正文（已含聚合子文本拼接）
      */
     fun parse(pkg: String, title: String, text: String): Bill? {
+        if (pkg == VIVO_WALLET_PACKAGE) return parseVivoWallet(title, text)
         // 聚合前缀 [N条] 先清掉，防条数混入金额
-        val full = aggregatePrefix.replace("$title $text".replace('\n', ' '), " ").trim()
+        val receipt = aggregatePrefix.replace("$title\n$text", " ").trim()
+        val full = receipt.replace('\n', ' ')
         if (full.isEmpty()) return null
         if (noiseKeywords.any { full.contains(it) } || noiseRegexes.any { it.containsMatchIn(full) }) {
-            Log.d("BillParser", "noise dropped: $title")
             return null
         }
 
         val channel = channels.firstOrNull { it.claim(pkg) }
             ?: if (hasBankLedgerSignal(full)) genericChannel else return null
 
-        val isIncome = detectDirection(channel, full) ?: return null
+        val normalized = Normalizer.normalize(receipt, Normalizer.Form.NFKC)
+        val isIncome = detectDirection(channel, normalized) ?: return null
 
-        // 金额：符号 > 元后缀 > 金额词，取首个有效值
-        val hit = extractAmount(full) ?: return null
-        if (hit.cents <= 0) return null
+        val hit = extractAmount(normalized, isIncome) ?: return null
 
         // 置信度
         var confidence = when {
+            hit.ambiguous -> 0.55f
             hit.clear -> 0.95f
-            else -> 0.75f
+            else -> 0.6f
         }
-        var reason: String? = null
-        if (!hit.clear && hit.span.last >= full.length - 1) {
-            confidence = 0.6f
-            reason = "金额疑似被截断"
+        val reason = when {
+            hit.ambiguous -> "通知含多个不同金额"
+            !hit.clear -> "金额缺少明确单位"
+            else -> null
         }
         val truncated = full.length >= 200
         if (truncated) confidence -= 0.1f
@@ -182,7 +216,35 @@ object BillParser {
             reviewReason = if (confidence < 0.7f) (reason ?: "识别置信度低") else null,
             fingerprint = "${channel.name}|$isIncome|${hit.cents}|$merchant",
             rawSnippet = full.take(60),
-            classificationDetails = full.take(512),
+            classificationDetails = receipt.take(512),
+        )
+    }
+
+    private fun parseVivoWallet(title: String, text: String): Bill? {
+        val full = Normalizer.normalize("$title\n$text", Normalizer.Form.NFKC)
+        if (walletMarkers.none(full::contains) || noiseKeywords.any(full::contains)) return null
+        val amounts = walletAmount.findAll(full).mapNotNull {
+            if (it.groupValues[2].isEmpty() && it.groupValues[4].isEmpty()) return@mapNotNull null
+            val cents = toCents(it.groupValues[3])?.takeIf { value -> value > 0 } ?: return@mapNotNull null
+            (it.groupValues[1] == "收入") to cents
+        }.distinct().toList()
+        val (income, cents) = amounts.singleOrNull() ?: return null
+        return Bill(
+            amountCents = cents,
+            isIncome = income,
+            merchant = "",
+            channel = Source.VIVO_WALLET,
+            confidence = 0.75f,
+            needsReview = true,
+            reviewReason = null,
+            fingerprint = "${Source.VIVO_WALLET}|$income|$cents",
+            rawSnippet = null,
+            suggestedCategory = CategoryRules.classify(
+                merchant = null,
+                details = full.take(512),
+                channel = Source.VIVO_WALLET,
+                isIncome = income,
+            ),
         )
     }
 
@@ -191,28 +253,43 @@ object BillParser {
         text.contains("尾号") && (text.contains("支出") || text.contains("收入") ||
             text.contains("消费") || text.contains("到账"))
 
-    /** 三级金额提取 */
-    private fun extractAmount(text: String): AmountHit? {
-        symbolAmount.find(text)?.let {
-            val c = toCents(it.groupValues[1]) ?: return@let
-            return AmountHit(c, true, it.range)
-        }
-        keywordAmount.find(text)?.let {
-            val c = toCents(it.groupValues[1]) ?: return@let
-            return AmountHit(c, false, it.range)
-        }
-        yuanAmount.find(text)?.let {
-            val c = toCents(it.groupValues[1]) ?: return@let
-            return AmountHit(c, false, it.range)
-        }
-        return null
+    private fun extractAmount(text: String, isIncome: Boolean): AmountHit? {
+        val receipt = auxiliaryAmount.replace(text, " ")
+        val actual = if (isIncome) receivedAmount else paidAmount
+        val settled = if (isIncome) settledIncome else settledExpense
+        return labeledAmountHit(actual, receipt)
+            ?: labeledAmountHit(settled, receipt)
+            ?: currencyHit(symbolAmount, receipt)
+            ?: currencyHit(yuanAmount, receipt)
+            ?: labeledAmountHit(keywordAmount, receipt)
+    }
+
+    private fun labeledAmountHit(pattern: Regex, text: String): AmountHit? =
+        chooseAmount(pattern.findAll(text).mapNotNull { match ->
+            toCents(match.groupValues[2])?.let {
+                AmountHit(it, match.groupValues[1].isNotEmpty() || match.groupValues[3].isNotEmpty())
+            }
+        })
+
+    private fun currencyHit(pattern: Regex, text: String): AmountHit? =
+        chooseAmount(pattern.findAll(text).mapNotNull { match ->
+            toCents(match.groupValues[1])?.let { AmountHit(it, true) }
+        })
+
+    private fun chooseAmount(hits: Sequence<AmountHit>): AmountHit? {
+        val candidates = hits.toList()
+        val first = candidates.firstOrNull() ?: return null
+        return first.copy(
+            clear = candidates.any { it.cents == first.cents && it.clear },
+            ambiguous = candidates.any { it.cents != first.cents },
+        )
     }
 
     private fun toCents(raw: String): Long? {
-        val d = raw.replace(",", "").toDoubleOrNull() ?: return null
+        val value = raw.replace(",", "").toBigDecimalOrNull() ?: return null
         // v4.0.1：百万上限防误读（积分/条数等大数混入金额位）
-        if (d >= 1_000_000.0) return null
-        return Math.round(d * 100)
+        if (value.signum() <= 0 || value >= maxAmount) return null
+        return value.movePointRight(2).longValueExact()
     }
 
     /** 商户提取（v4.0.1 补"XX向你付款/商户名称:"两组模式，参考同类项目） */
@@ -234,6 +311,7 @@ object BillParser {
 
     /** 供监听器预筛：是否值得进入完整解析（省 CPU） */
     fun mightBeBill(pkg: String, title: String, text: String): Boolean {
+        if (pkg == VIVO_WALLET_PACKAGE) return walletMarkers.any { it in title || it in text }
         if (noiseKeywords.any { title.contains(it) }) return false
         val known = channels.any { it.claim(pkg) }
         if (known) return true

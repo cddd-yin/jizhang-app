@@ -1,5 +1,7 @@
 package com.yang.jizhang.engine.payment
 
+import java.util.UUID
+
 internal object ScreenPaymentPolicy {
     const val EVENT_PREFIX = "SCREENPAY|"
     const val REFERENCE_PREFIX = "${EVENT_PREFIX}REF|"
@@ -20,29 +22,50 @@ internal object ScreenPaymentPolicy {
     }
 }
 
-/** Suppresses re-rendering of a receipt while its window stays visible. */
+internal data class VisiblePaymentCapture(
+    val eventKey: String,
+    val payment: DetectedPayment,
+    val fillsCategory: Boolean = false,
+)
+
+/** Keeps one review identity while a receipt is being rendered. */
 internal class VisiblePaymentGate {
     private var lastWindow: Int? = null
-    private var lastPayment: DetectedPayment? = null
+    private var lastCapture: VisiblePaymentCapture? = null
+    private var lastSeenAt = 0L
 
-    fun accept(windowId: Int, payment: DetectedPayment?): Boolean {
-        val previous = lastPayment
+    fun accept(windowId: Int, payment: DetectedPayment?, now: Long): VisiblePaymentCapture? {
+        val previous = lastCapture
         val sameWindow = lastWindow == windowId
         lastWindow = windowId
         if (payment == null) {
-            lastPayment = null
-            return false
+            if (!sameWindow || now - lastSeenAt >= 1_500L) lastCapture = null
+            return null
         }
+        lastSeenAt = now
 
-        if (sameWindow && previous != null && previous.source == payment.source && previous.cents == payment.cents) {
-            val oldReference = previous.referenceDigest
+        if (sameWindow && previous != null &&
+            previous.payment.source == payment.source && previous.payment.cents == payment.cents
+        ) {
+            val oldReference = previous.payment.referenceDigest
             val newReference = payment.referenceDigest
             if (oldReference == null || newReference == null || oldReference == newReference) {
-                if (newReference != null) lastPayment = payment
-                return false
+                val oldCategory = previous.payment.suggestedCategory
+                val fillsCategory = oldCategory == null && payment.suggestedCategory != null
+                val updated = VisiblePaymentCapture(
+                    previous.eventKey,
+                    payment.copy(
+                        referenceDigest = newReference ?: oldReference,
+                        suggestedCategory = oldCategory ?: payment.suggestedCategory,
+                    ),
+                    fillsCategory,
+                )
+                lastCapture = updated
+                return updated.takeIf { fillsCategory }
             }
         }
-        lastPayment = payment
-        return true
+        val key = payment.referenceDigest?.let { ScreenPaymentPolicy.REFERENCE_PREFIX + it }
+            ?: "${ScreenPaymentPolicy.EVENT_PREFIX}VISIT|${UUID.randomUUID()}"
+        return VisiblePaymentCapture(key, payment).also { lastCapture = it }
     }
 }

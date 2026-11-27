@@ -96,7 +96,7 @@ fun StatsTab(
             Triple(start, cal.timeInMillis, monthNumber)
         }
     }
-    val sixMonthTxs by dao.watchSince(months.first().first)
+    val sixMonthTxs by dao.watchRange(months.first().first, months.last().second - 1)
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
     val expenseByMonth = remember(sixMonthTxs, months, language) {
@@ -151,7 +151,7 @@ fun StatsTab(
             Triple(start, cal.timeInMillis, label)
         }
     }
-    val sixYearTxs by dao.watchSince(years.first().first)
+    val sixYearTxs by dao.watchRange(years.first().first, years.last().second - 1)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val expenseByYear = remember(sixYearTxs, years) {
         years.map { (start, end, label) ->
@@ -185,13 +185,15 @@ fun StatsTab(
         ),
     ) {
         item(key = "header") {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                if (archive) VoyagerPageHeading(language("收支档案", "Ledger Stats")) else PageTitle("统计")
-                Spacer(Modifier.height(12.dp))
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                if (archive) {
+                    VoyagerPageHeading(language("收支档案", "Ledger Stats"))
+                } else PageTitle(language("统计", "Insights"))
+                Spacer(Modifier.height(10.dp))
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     MonthSwitcher(
                         title = if (isYear) language("$year 年", "$year") else language.month(year, month),
@@ -212,40 +214,103 @@ fun StatsTab(
             }
         }
 
-        // ── 结余总览 ──
+        // ── 结余总览（Voyager 模式采用实体肌理羊皮纸片 + 利齿子儿 + 官方脉冲签名） ──
         item(key = "summary") {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    val balance = viewIncome - viewExpense
-                    Text(
-                        if (isYear) language("年度结余", "Annual balance") else language("结余", "Balance"),
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    AnimatedAmountText(
-                        cents = balance,
-                        fontSize = 30.sp,
-                        fontFamily = if (archive) MaterialTheme.typography.displayMedium.fontFamily else null,
-                        color = if (balance >= 0) incomeColor() else expenseColor(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (archive) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Spacer(Modifier.height(8.dp))
+            val scheme = MaterialTheme.colorScheme
+            val balance = viewIncome - viewExpense
+            if (archive) {
+                val signal = voyagerSignalColor()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                ) {
+                    Reverse99PaperSurface(Modifier.fillMaxWidth()) {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(com.yang.jizhang.R.drawable.r99_voyager_signature),
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            alpha = 0.26f,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 12.dp, end = 12.dp)
+                                .height(46.dp),
+                        )
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                androidx.compose.foundation.Image(
+                                    painter = androidx.compose.ui.res.painterResource(com.yang.jizhang.R.drawable.r99_coin_sharpodonty),
+                                    contentDescription = null,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    if (isYear) language("年度结余", "Annual balance") else language("本月结余", "Monthly balance"),
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.8.sp,
+                                    color = R99MutedInk,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            AnimatedAmountText(
+                                cents = balance,
+                                fontSize = 34.sp,
+                                fontFamily = MaterialTheme.typography.displayMedium.fontFamily,
+                                color = if (balance >= 0) R99Ink else androidx.compose.ui.graphics.Color(0xFFA6342E),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider(thickness = 0.6.dp, color = R99Ink.copy(alpha = 0.14f))
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                language(
+                                    "支出 ${fmtCents(viewExpense)}  ·  收入 ${fmtCents(viewIncome)}  ·  共 ${viewTxs.size} 笔",
+                                    "Out ${fmtCents(viewExpense)}  ·  In ${fmtCents(viewIncome)}  ·  ${viewTxs.size} items",
+                                ),
+                                fontSize = 12.sp,
+                                color = R99MutedInk,
+                            )
+                        }
                     }
-                    Text(
-                        language(
-                            "支出 ${fmtCents(viewExpense)} · 收入 ${fmtCents(viewIncome)} · 共 ${viewTxs.size} 笔",
-                            "Expenses ${fmtCents(viewExpense)} · Income ${fmtCents(viewIncome)} · ${viewTxs.size} total",
-                        ),
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(if (balance >= 0) R99Sage else signal),
                     )
+                }
+            } else {
+                Surface(
+                    color = scheme.surface,
+                    shape = cardShape(),
+                    border = cardBorder(prominent = true),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) {
+                    Column(Modifier.padding(18.dp)) {
+                        Text(
+                            if (isYear) language("年度结余", "Annual balance") else language("结余", "Balance"),
+                            fontSize = 11.sp,
+                            letterSpacing = 1.0.sp,
+                            color = scheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        AnimatedAmountText(
+                            cents = balance,
+                            fontSize = 32.sp,
+                            color = if (balance >= 0) incomeColor() else expenseColor(),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            language(
+                                "支出 ${fmtCents(viewExpense)} · 收入 ${fmtCents(viewIncome)} · 共 ${viewTxs.size} 笔",
+                                "Expenses ${fmtCents(viewExpense)} · Income ${fmtCents(viewIncome)} · ${viewTxs.size} total",
+                            ),
+                            fontSize = 13.sp,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -266,7 +331,8 @@ fun StatsTab(
             val bars = if (isYear) expenseByYear else expenseByMonth
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shape = MaterialTheme.shapes.large,
+                shape = cardShape(),
+                border = cardBorder(),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 ExpenseTrend(
@@ -286,26 +352,12 @@ fun StatsTab(
             item(key = "calendar_card") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
-
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         ExpenseCalendar(year = year, month1 = month, txs = txs)
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                language("浅 → 深 = 当日支出由少到多", "Darker means more spending"),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                language("今日加边框", "Today outlined"),
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
                     }
                 }
             }
@@ -337,7 +389,8 @@ fun StatsTab(
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Column(Modifier.padding(16.dp)) {
@@ -410,7 +463,8 @@ fun StatsTab(
             item(key = "pie_empty") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -430,7 +484,8 @@ fun StatsTab(
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Row(
@@ -493,7 +548,8 @@ fun StatsTab(
             item(key = "cat_empty") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
@@ -509,7 +565,8 @@ fun StatsTab(
             item(key = "cat_card") {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.large,
+                    shape = cardShape(),
+                    border = cardBorder(),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Column(Modifier.padding(vertical = 6.dp)) {
@@ -517,11 +574,19 @@ fun StatsTab(
                             val slices = byCategory.mapIndexed { index, (label, amount, _) ->
                                 ChartEntry(language.category(label), amount.toDouble(), chartPalette[index % chartPalette.size])
                             }
-                            PieChart(
-                                data = slices,
-                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 16.dp).size(166.dp),
-                                filled = true,
-                            )
+                            Box(
+                                Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .padding(vertical = 14.dp)
+                                    .size(166.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                PieChart(
+                                    data = slices,
+                                    modifier = Modifier.size(166.dp),
+                                    filled = true,
+                                )
+                            }
                         }
                         byCategory.forEachIndexed { index, (cat, cents, count) ->
                             Row(
@@ -529,7 +594,7 @@ fun StatsTab(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (expensePie) {
-                                    Box(Modifier.size(12.dp).clip(RoundedCornerShape(4.dp))
+                                    Box(Modifier.size(12.dp).clip(if (archive) Reverse99CutShape else RoundedCornerShape(4.dp))
                                         .background(chartPalette[index % chartPalette.size]))
                                 } else {
                                     CategoryCircle(cat, size = 36.dp)
@@ -556,11 +621,16 @@ fun StatsTab(
                                         )
                                     } else {
                                         Spacer(Modifier.height(6.dp))
+                                        val barHeight = if (archive) 3.dp else 5.dp
+                                        val barShape = if (archive) Reverse99CutShape else RoundedCornerShape(3.dp)
+                                        val barFill = if (archive) {
+                                            if (index == 0) voyagerSignalColor() else R99Brass.copy(alpha = 0.72f)
+                                        } else categoryHue(cat)
                                         Box(
                                             Modifier
                                                 .fillMaxWidth()
-                                                .height(5.dp)
-                                                .clip(RoundedCornerShape(3.dp))
+                                                .height(barHeight)
+                                                .clip(barShape)
                                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                                         ) {
                                             Box(
@@ -568,9 +638,9 @@ fun StatsTab(
                                                     .fillMaxWidth(
                                                         if (catTotal > 0) (cents.toFloat() / catTotal).coerceIn(0.02f, 1f) else 0f,
                                                     )
-                                                    .height(5.dp)
-                                                    .clip(RoundedCornerShape(3.dp))
-                                                    .background(categoryHue(cat)),
+                                                    .height(barHeight)
+                                                    .clip(barShape)
+                                                    .background(barFill),
                                             )
                                         }
                                     }
@@ -612,14 +682,22 @@ private fun ChartDisplayControl(
     secondSelected: Boolean,
     onSelect: (Boolean) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(5.dp))
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
         ChartChoice(first, second, secondSelected, onSelect)
     }
 }
 
-/** 月 / 年模式切换（胶囊分段） */
+/** 月 / 年模式切换 */
 @Composable
 private fun ModeToggle(yearSelected: Boolean, modifier: Modifier, onSelect: (Boolean) -> Unit) {
     val language = LocalVoyagerLanguage.current
@@ -634,30 +712,34 @@ private fun ChartChoice(
     onSelect: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = MaterialTheme.shapes.large
+    val voyager = LocalJzStyle.current == JzStyle.VOYAGER
+    val shape = if (voyager) Reverse99CutShape else MaterialTheme.shapes.large
+    val selectedBg = if (voyager) voyagerSignalColor() else MaterialTheme.colorScheme.primary
+    val selectedFg = if (voyager) androidx.compose.ui.graphics.Color(0xFFFAF5EC) else MaterialTheme.colorScheme.onPrimary
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = if (voyager) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
         shape = shape,
+        border = if (voyager) androidx.compose.foundation.BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = modifier,
     ) {
-        Row(Modifier.padding(4.dp).selectableGroup()) {
+        Row(Modifier.padding(if (voyager) 0.dp else 3.dp).selectableGroup()) {
             listOf(false to first, true to second).forEach { (isYear, label) ->
                 Box(
                     Modifier
                         .clip(shape)
                         .background(
-                            if (secondSelected == isYear) MaterialTheme.colorScheme.primary
+                            if (secondSelected == isYear) selectedBg
                             else androidx.compose.ui.graphics.Color.Transparent
                         )
                         .selectable(selected = secondSelected == isYear, role = Role.RadioButton) { onSelect(isYear) }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (secondSelected == isYear) MaterialTheme.colorScheme.onPrimary
+                        color = if (secondSelected == isYear) selectedFg
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

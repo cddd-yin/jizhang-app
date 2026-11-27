@@ -11,6 +11,7 @@ object Source {
     const val MANUAL = "手动"
     const val ALIPAY = "支付宝"
     const val WECHAT = "微信"
+    const val VIVO_WALLET = "vivo 钱包"
     const val QQ = "QQ"
     const val IMPORT = "导入"
     const val RECUR = "周期"
@@ -168,6 +169,7 @@ data class PendingBill(
     val reason: String?,
     val rawSnippet: String?,
     val handledAt: Long? = null,
+    val suggestedCategory: String? = null,
 )
 
 @Dao
@@ -190,8 +192,15 @@ interface PendingBillDao {
     suspend fun hasNearbyScreenPayment(source: String, amountCents: Long, start: Long, end: Long): Boolean
 
     @Query("""
+        UPDATE pending_bills SET suggestedCategory = :category
+        WHERE eventKey = :eventKey AND amountCents = :amountCents
+            AND handledAt IS NULL AND suggestedCategory IS NULL
+    """)
+    suspend fun fillScreenPaymentCategory(eventKey: String, amountCents: Long, category: String): Int
+
+    @Query("""
         UPDATE pending_bills
-        SET handledAt = :now, merchant = '', reason = NULL, rawSnippet = NULL
+        SET handledAt = :now, merchant = '', reason = NULL, rawSnippet = NULL, suggestedCategory = NULL
         WHERE id = :id AND handledAt IS NULL
     """)
     suspend fun markHandled(id: Long, now: Long): Int
@@ -202,7 +211,7 @@ interface PendingBillDao {
 
 @Database(
     entities = [TxEntity::class, BudgetEntity::class, RecurringEntity::class, PendingBill::class],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -267,10 +276,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pending_bills ADD COLUMN suggestedCategory TEXT")
+            }
+        }
+
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, AppDatabase::class.java, "jizhang.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { instance = it }
         }
     }
 }
