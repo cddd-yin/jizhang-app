@@ -33,16 +33,17 @@ object DuplicateGuard {
         val recent = dao.getByTimeRangeOnce(eventTime - STRONG_EVIDENCE_MS, end)
         if (recent.isEmpty()) return null
 
-        // 同指纹（同渠道同额同商户）快速路径：仍用事件时间差
+        // 同指纹（同渠道同额同商户）快速路径：仍用事件时间差。
+        // 空商户会在保存时回填渠道名，不能据此跳过下方双方无商户的 15s 短窗。
+        val merchantBlank = bill.merchant.isBlank()
         val samePrint = recent.firstOrNull { tx ->
-            timeAbsDiff(eventTime, tx.time) <= CROSS_CHANNEL_MS &&
+            !merchantBlank && timeAbsDiff(eventTime, tx.time) <= CROSS_CHANNEL_MS &&
                 tx.source == bill.channel &&
                 tx.isIncome == bill.isIncome && tx.amountCents == bill.amountCents &&
-                norm(tx.note) == norm(bill.merchant.ifBlank { bill.channel })
+                norm(tx.note) == norm(bill.merchant)
         }
         if (samePrint != null) return samePrint
 
-        val merchantBlank = bill.merchant.isBlank()
         return recent.find { tx ->
             if (tx.amountCents != bill.amountCents || tx.isIncome != bill.isIncome) return@find false
             val dt = timeAbsDiff(eventTime, tx.time)

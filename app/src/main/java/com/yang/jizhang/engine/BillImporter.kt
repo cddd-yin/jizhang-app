@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
-import com.yang.jizhang.CategoryRules
 import com.yang.jizhang.JizhangApp
 import com.yang.jizhang.data.Source
 import com.yang.jizhang.data.TxEntity
@@ -92,13 +91,8 @@ object BillImporter {
                         TxEntity(
                             amountCents = bill.cents,
                             isIncome = bill.income,
-                            category = bill.category.ifBlank {
-                                CategoryRules.classify(
-                                    merchant = bill.party,
-                                    details = bill.description,
-                                    isIncome = bill.income,
-                                    learned = CategoryLearner.hint(context, bill.party, bill.income),
-                                )
+                            category = BillImportPolicy.categoryFor(bill) {
+                                CategoryLearner.hint(context, bill.party, bill.income)
                             },
                             note = note,
                             source = Source.IMPORT,

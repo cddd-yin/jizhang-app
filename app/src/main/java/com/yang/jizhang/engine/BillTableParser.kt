@@ -53,7 +53,7 @@ internal object BillTableParser {
         val party = find("交易对方", "对方户名", "对方", "商户名称", "商户", "merchant", "payee")
         val goods = find("商品说明", "商品名称", "商品", "备注", "摘要", "描述", "用途", "description", "note", "memo")
         val status = find("交易状态", "当前状态", "状态", "status")
-        val category = find("分类", "category")
+        val category = find("分类", "category", "交易分类")
         val transactionId = find("交易单号", "交易订单号", "交易号", "流水号", "transactionid")
         val isHeader = time >= 0 && (amount >= 0 || debit >= 0 || credit >= 0)
     }

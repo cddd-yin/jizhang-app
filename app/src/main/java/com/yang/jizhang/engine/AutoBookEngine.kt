@@ -15,7 +15,6 @@ import com.yang.jizhang.engine.payment.VisiblePaymentCapture
 import com.yang.jizhang.util.BudgetAlertHelper
 import com.yang.jizhang.util.CategoryLearner
 import com.yang.jizhang.util.CategoryStore
-import java.security.MessageDigest
 
 /**
  * v4.0.0 引擎重写：自动入账编排（替代旧 PaymentListener.saveAutoTransaction 散落逻辑）。
@@ -65,36 +64,19 @@ object AutoBookEngine {
                             ScreenPaymentPolicy.isConfirmedScreen(it.dedupeKey)
                     }
                 )
-            val silentReview = screenAlsoSawPayment || walletAlreadyRecorded || delayedReplay
-            if (bill.needsReview || silentReview) {
-                if (silentReview && dao.findByDedupeKey(automaticKey) != null) return@withTransaction null
-                val eventKey = MessageDigest.getInstance("SHA-256")
-                    .digest("$notificationKey|$postTime|${bill.fingerprint}".toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(it) }
+            val review = AutoBookPolicy.reviewPlan(
+                bill, postTime, notificationKey, delayedReplay, screenAlsoSawPayment, walletAlreadyRecorded,
+            )
+            if (review != null) {
+                if (review.silent && dao.findByDedupeKey(automaticKey) != null) return@withTransaction null
+                val eventKey = review.pending.eventKey
                 pendingDao.pruneHandled(System.currentTimeMillis() - REVIEW_REPLAY_WINDOW_MS)
                 if (dao.findByDedupeKey(ScreenPaymentPolicy.CONFIRMED_PREFIX + eventKey) != null) return@withTransaction null
-                val reason = when {
-                    delayedReplay -> NotificationReplayPolicy.DELAYED_REVIEW_REASON
-                    screenAlsoSawPayment -> ScreenPaymentPolicy.POSSIBLE_DUPLICATE_REASON
-                    else -> bill.reviewReason
-                }
-                val rawSnippet = if (silentReview) null
-                else bill.classificationDetails.ifBlank { bill.rawSnippet.orEmpty() }.ifBlank { null }
                 val id = pendingDao.insert(
-                    PendingBill(
-                        eventKey = eventKey,
-                        amountCents = bill.amountCents,
-                        isIncome = bill.isIncome,
-                        merchant = bill.merchant,
-                        source = bill.channel,
-                        transactionTime = postTime,
-                        reason = reason,
-                        rawSnippet = rawSnippet,
-                        suggestedCategory = categoryForBill(app, bill),
-                    ),
+                    review.pending.copy(suggestedCategory = categoryForBill(app, bill)),
                 )
-                val intake = if (silentReview) Intake.SILENT_REVIEW else Intake.REVIEW
-                return@withTransaction Ingested(id, intake, reason)
+                val intake = if (review.silent) Intake.SILENT_REVIEW else Intake.REVIEW
+                return@withTransaction Ingested(id, intake, review.pending.reason)
             }
 
             if (DuplicateGuard.findDuplicate(dao, bill, eventTime = postTime) != null) return@withTransaction null
